@@ -1,0 +1,9 @@
+# 줄바꿈 규칙: 저장소에는 LF로, Windows 실행 파일(.bat)은 꺼낼 때 CRLF로
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# UTF-16 파일과 그림은 그대로 보관
+*.vbs binary
+*.ico binary
+*.png binary
+*.jpg binary

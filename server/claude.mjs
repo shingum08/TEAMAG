@@ -1,0 +1,253 @@
+// Claude Agent SDK로 팀원 한 명에게 일을 맡기고 결과를 받는다.
+// 로그인: PC에 설치된 Claude Code 로그인(구독)을 그대로 쓴다.
+import fs from 'node:fs';
+import path from 'node:path';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { PATHS, ensureFolders } from './paths.mjs';
+
+// 팀원 능력(capabilities) → 실제로 쓸 수 있는 Claude Code 도구
+const CAPABILITY_TOOLS = {
+  base: ['Read', 'Glob', 'Grep'],
+  web: ['WebSearch', 'WebFetch'],
+  files: ['Write', 'Edit'],
+  code: ['Bash'],
+};
+
+export function toolsFor(capabilities = []) {
+  const set = new Set(CAPABILITY_TOOLS.base);
+  for (const cap of capabilities) for (const t of CAPABILITY_TOOLS[cap] || []) set.add(t);
+  return [...set];
+}
+
+// ---- 동시 실행 제한 (Pro 모드: 기본 2명) ----
+let limit = 2;
+let running = 0;
+const waiting = [];
+
+export function setConcurrency(n) {
+  limit = Math.max(1, Number(n) || 1);
+}
+
+async function acquire() {
+  if (running < limit) {
+    running += 1;
+    return;
+  }
+  await new Promise((resolve) => waiting.push(resolve));
+  running += 1;
+}
+
+function release() {
+  running -= 1;
+  const next = waiting.shift();
+  if (next) next();
+}
+
+export function concurrencyState() {
+  return { running, waiting: waiting.length, limit };
+}
+
+// ---- 사용량 기록 ----
+let lastRateLimit = null;
+
+export function getLastRateLimit() {
+  return lastRateLimit;
+}
+
+function appendUsage(entry) {
+  try {
+    ensureFolders();
+    fs.appendFileSync(PATHS.usageLog, JSON.stringify(entry) + '\n', 'utf8');
+  } catch (err) {
+    console.warn(`[사용량] 기록 실패: ${err.message}`);
+  }
+}
+
+export function usingApiKey() {
+  return Boolean(process.env.ANTHROPIC_API_KEY);
+}
+
+// 도구 사용을 사람이 읽기 쉬운 한 줄로
+function describeActivity(name, input = {}) {
+  const short = (s, n = 90) => {
+    const t = String(s ?? '');
+    return t.length > n ? `${t.slice(0, n)}…` : t;
+  };
+  const file = (p) => (p ? path.basename(String(p)) : '');
+  switch (name) {
+    case 'WebSearch':
+      return `웹 검색: ${short(input.query)}`;
+    case 'WebFetch':
+      return `웹 페이지 읽기: ${short(input.url)}`;
+    case 'Read':
+      return `파일 읽기: ${file(input.file_path)}`;
+    case 'Write':
+      return `파일 작성: ${file(input.file_path)}`;
+    case 'Edit':
+    case 'MultiEdit':
+      return `파일 수정: ${file(input.file_path)}`;
+    case 'Glob':
+    case 'Grep':
+      return `파일 찾기: ${short(input.pattern, 40)}`;
+    case 'Bash':
+      return `명령 실행: ${short(input.command, 80)}`;
+    default:
+      return `${name} 사용`;
+  }
+}
+
+/**
+ * 팀원에게 일을 맡기고 최종 답을 돌려준다.
+ * @param {object} p
+ * @param {string} p.systemPrompt 팀원의 시스템 프롬프트
+ * @param {string} p.message 보낼 메시지
+ * @param {string} [p.model] 'opus' | 'sonnet' | 'haiku' 또는 전체 모델 이름
+ * @param {string[]} [p.tools] 쓸 수 있는 도구 목록. 빈 배열이면 대화만 한다.
+ * @param {Function} [p.canUseTool] 승인이 필요한 도구 호출을 결정하는 함수
+ * @param {Function} [p.onActivity] 진행 상황 한 줄을 받는 함수
+ * @param {string} [p.memberId] 사용량 기록용
+ * @param {string} [p.memberName] 사용량 기록용
+ * @param {string} [p.resume] 이어서 대화할 세션 ID
+ * @param {number} [p.maxTurns] 도구 사용 왕복 최대 횟수
+ * @param {number} [p.timeoutMs] 제한 시간
+ * @param {AbortSignal} [p.signal] 외부에서 중단할 때
+ * @param {string} [p.cwd] 작업 폴더 (기본: workspace)
+ * @param {Function} [p.onStart] 동시 실행 대기가 끝나고 실제로 시작할 때
+ */
+export async function ask({
+  systemPrompt,
+  message,
+  model = 'sonnet',
+  tools = [],
+  canUseTool,
+  onActivity,
+  memberId = 'unknown',
+  memberName = '',
+  resume,
+  maxTurns = 40,
+  timeoutMs = 15 * 60 * 1000,
+  signal,
+  cwd = PATHS.workspace,
+  onStart,
+}) {
+  await acquire();
+  if (signal?.aborted) {
+    release();
+    throw new Error('작업을 중단했습니다.');
+  }
+  ensureFolders();
+  onStart?.();
+  const started = Date.now();
+  const abortController = new AbortController();
+  const timer = setTimeout(() => abortController.abort(), timeoutMs);
+  const onExternalAbort = () => abortController.abort();
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  let text = '';
+  let result = null;
+  let init = null;
+  let rateLimit = null;
+  let toolCalls = 0;
+
+  try {
+    const q = query({
+      prompt: message,
+      options: {
+        model,
+        systemPrompt,
+        maxTurns: tools.length ? maxTurns : 2,
+        cwd,
+        // 도구가 없으면 모든 도구 정의를 빼서 대화만 하게 한다.
+        ...(tools.length ? { tools } : { disallowedTools: ['*'] }),
+        permissionMode: tools.length ? 'default' : 'dontAsk',
+        ...(canUseTool && tools.length ? { canUseTool } : {}),
+        settingSources: [],
+        abortController,
+        ...(resume ? { resume } : {}),
+      },
+    });
+
+    for await (const m of q) {
+      if (m.type === 'system' && m.subtype === 'init') {
+        init = m;
+      } else if (m.type === 'assistant') {
+        for (const block of m.message?.content ?? []) {
+          if (block.type === 'text') text += block.text;
+          if (block.type === 'tool_use') {
+            toolCalls += 1;
+            onActivity?.(describeActivity(block.name, block.input), { name: block.name, input: block.input });
+          }
+        }
+      } else if (m.type === 'rate_limit_event') {
+        rateLimit = m.rate_limit_info ?? m;
+      } else if (m.type === 'result') {
+        result = m;
+      }
+    }
+
+    if (!result) throw new Error('Claude가 답을 끝내지 못했습니다.');
+    if (result.subtype === 'error_max_turns') {
+      throw new Error(`작업 단계가 너무 많아 멈췄습니다(최대 ${maxTurns}단계). 일을 나눠서 다시 맡겨 주세요.`);
+    }
+    if (result.subtype !== 'success' || result.is_error) {
+      const detail = (result.errors && result.errors.join(' / ')) || result.result || result.subtype;
+      throw new Error(`Claude 응답 오류: ${detail}`);
+    }
+
+    if (rateLimit) lastRateLimit = { ...rateLimit, receivedAt: new Date().toISOString() };
+
+    const usage = result.usage || {};
+    const reply = {
+      text: (result.result || text).trim(),
+      sessionId: result.session_id,
+      model: init?.model || model,
+      apiKeySource: init?.apiKeySource ?? null,
+      claudeCodeVersion: init?.claude_code_version ?? null,
+      durationMs: result.duration_ms ?? Date.now() - started,
+      numTurns: result.num_turns ?? null,
+      toolCalls,
+      usage: {
+        inputTokens: usage.input_tokens ?? 0,
+        outputTokens: usage.output_tokens ?? 0,
+        cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+        cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
+      },
+      costUsd: result.total_cost_usd ?? 0,
+      rateLimit,
+    };
+
+    appendUsage({
+      ts: new Date().toISOString(),
+      ok: true,
+      memberId,
+      memberName,
+      model: reply.model,
+      ...reply.usage,
+      costUsd: reply.costUsd,
+      durationMs: reply.durationMs,
+      toolCalls,
+      rateLimit,
+    });
+    return reply;
+  } catch (err) {
+    const aborted = abortController.signal.aborted;
+    const error = aborted
+      ? new Error(signal?.aborted ? '작업을 중단했습니다.' : `제한 시간(${Math.round(timeoutMs / 60000)}분)을 넘겨 중단했습니다.`)
+      : err;
+    appendUsage({
+      ts: new Date().toISOString(),
+      ok: false,
+      memberId,
+      memberName,
+      model,
+      error: String(error.message || error),
+      durationMs: Date.now() - started,
+      toolCalls,
+    });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
+    release();
+  }
+}

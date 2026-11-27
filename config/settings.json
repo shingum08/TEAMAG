@@ -1,0 +1,34 @@
+{
+  "port": 3939,
+  "openBrowserOnStart": true,
+  "appWindow": {
+    "enabled": true,
+    "note": "true면 주소창 없는 앱 창(Edge 앱 모드)으로 엽니다."
+  },
+  "plan": "pro",
+  "proMode": {
+    "maxConcurrentMembers": 2,
+    "note": "Pro 모드: 동시에 일하는 팀원 최대 2명. Max로 바꾸면 늘릴 수 있습니다."
+  },
+  "chat": {
+    "maxAgentRunsPerRequest": 10,
+    "contextMessages": 30,
+    "contextChars": 16000,
+    "note": "요청 하나당 팀원 호출 상한, 팀원에게 넘기는 최근 대화 수와 글자 수"
+  },
+  "usageAlerts": {
+    "weeklyPercent": [
+      10,
+      50,
+      80
+    ],
+    "fiveHourPercent": [
+      80
+    ]
+  },
+  "defaultModels": {
+    "leader": "opus",
+    "member": "sonnet",
+    "router": "haiku"
+  }
+}

@@ -1,0 +1,891 @@
+// Team AG 화면 (1단계 메신저)
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const HDR = { 'X-TeamAG': '1' };
+  const JSON_HDR = { ...HDR, 'Content-Type': 'application/json' };
+
+  const state = {
+    members: [],
+    byId: {},
+    rooms: [],
+    currentRoomId: null,
+    view: 'chat', // 'chat' | 'team'
+    tab: 'chat', // 방 안의 탭: 'chat' | 'files'
+    messages: {}, // roomId → [message]
+    hasMore: {}, // roomId → 이전 메시지가 더 있는지
+    jobs: {}, // jobId → job
+    approvals: [],
+    status: null,
+    attach: {}, // roomId → [{name, path, size, uploading}]
+    drafts: {}, // roomId → 입력 중인 글
+    search: '',
+    connected: true,
+  };
+
+  const MODEL_LABEL = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
+  const CAP_LABEL = { web: '웹', files: '파일', code: '명령(승인)' };
+
+  // ---------- 공통 도우미 ----------
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const modelKey = (m) => {
+    const s = String(m || '').toLowerCase();
+    return s.includes('opus') ? 'opus' : s.includes('haiku') ? 'haiku' : 'sonnet';
+  };
+  const room = (id = state.currentRoomId) => state.rooms.find((r) => r.id === id) || null;
+  const roomMembers = (r) => (r ? r.memberIds.map((id) => state.byId[id]).filter(Boolean) : []);
+  const sizeText = (n) => (n < 1024 ? `${n}B` : n < 1048576 ? `${(n / 1024).toFixed(1)}KB` : `${(n / 1048576).toFixed(1)}MB`);
+  const fileUrl = (roomId, p, download) =>
+    `/files/${encodeURIComponent(roomId)}/${p.split('/').map(encodeURIComponent).join('/')}${download ? '?download=1' : ''}`;
+  const baseName = (p) => String(p).split('/').pop();
+  const isImage = (p) => /\.(png|jpe?g|gif|webp|svg)$/i.test(p);
+
+  function timeText(iso, withDate) {
+    const d = new Date(iso);
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    const t = d.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+    if (withDate && !sameDay) return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+    return t;
+  }
+  function dayText(iso) {
+    const d = new Date(iso);
+    return d.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' });
+  }
+
+  function avatarHtml(memberOrRoom, cls = '') {
+    if (!memberOrRoom) return `<div class="avatar ${cls}">?</div>`;
+    if (memberOrRoom === 'me') return `<div class="avatar me ${cls}">나</div>`;
+    if (memberOrRoom.kind === 'group') return `<div class="avatar group ${cls}">${esc(memberOrRoom.name.charAt(0))}</div>`;
+    if (memberOrRoom.kind === 'dm') return avatarHtml(state.byId[memberOrRoom.memberIds[0]], cls);
+    return `<div class="avatar ${cls}" style="--c:${esc(memberOrRoom.color)}">${esc(memberOrRoom.name.charAt(0))}</div>`;
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, opts);
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      /* 본문 없음 */
+    }
+    if (!res.ok) throw new Error(data.error || `요청 실패 (${res.status})`);
+    return data;
+  }
+  const post = (path, body) => api(path, { method: 'POST', headers: JSON_HDR, body: JSON.stringify(body || {}) });
+
+  function toast(text) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = text;
+    el.addEventListener('click', () => el.remove());
+    $('toasts').appendChild(el);
+    setTimeout(() => el.remove(), 12000);
+  }
+
+  // ---------- 마크다운 (안전하게: 먼저 이스케이프) ----------
+  let mentionRe = null;
+  function buildMentionRe() {
+    const names = state.members
+      .flatMap((m) => [m.name, m.name.replace(/[\s·]/g, '')])
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+      .map((n) => esc(n).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    mentionRe = names.length ? new RegExp(`@(${names.join('|')})`, 'g') : null;
+  }
+  function inline(t) {
+    let s = esc(t);
+    const codes = [];
+    s = s.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    s = s.replace(/(?<!href=")(https?:\/\/[^\s<"]+[^\s<".,)\]])/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[^*])\*([^*\s][^*]*)\*(?!\*)/g, '$1<em>$2</em>');
+    if (mentionRe) s = s.replace(mentionRe, '<span class="mention">@$1</span>');
+    s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+    return s;
+  }
+  function md(src) {
+    const lines = String(src || '').replace(/\r\n/g, '\n').split('\n');
+    let html = '';
+    let i = 0;
+    const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l || '');
+    const cells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^\s*```/.test(line)) {
+        const buf = [];
+        i += 1;
+        while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+        i += 1;
+        html += `<pre><code>${esc(buf.join('\n'))}</code></pre>`;
+        continue;
+      }
+      if (!line.trim()) { i += 1; continue; }
+      const h = line.match(/^(#{1,4})\s+(.*)$/);
+      if (h) { const lv = Math.min(h[1].length + 2, 5); html += `<h${lv}>${inline(h[2])}</h${lv}>`; i += 1; continue; }
+      if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { html += '<hr>'; i += 1; continue; }
+      if (line.includes('|') && isTableSep(lines[i + 1])) {
+        const head = cells(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++]));
+        html += `<table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows
+          .map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`)
+          .join('')}</tbody></table>`;
+        continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        const buf = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ''));
+        html += `<blockquote>${md(buf.join('\n'))}</blockquote>`;
+        continue;
+      }
+      if (/^\s*([-*•])\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
+        const ordered = /^\s*\d+[.)]\s+/.test(line);
+        const re = ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*•]\s+/;
+        const items = [];
+        while (i < lines.length && (re.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
+          if (re.test(lines[i])) items.push(lines[i].replace(re, ''));
+          else items[items.length - 1] += `\n${lines[i].trim()}`;
+          i += 1;
+        }
+        const tag = ordered ? 'ol' : 'ul';
+        html += `<${tag}>${items.map((it) => `<li>${inline(it).replace(/\n/g, '<br>')}</li>`).join('')}</${tag}>`;
+        continue;
+      }
+      const buf = [];
+      while (
+        i < lines.length && lines[i].trim() && !/^\s*```/.test(lines[i]) && !/^(#{1,4})\s/.test(lines[i]) &&
+        !/^\s*([-*•])\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i]) && !/^\s*>/.test(lines[i]) &&
+        !(lines[i].includes('|') && isTableSep(lines[i + 1]))
+      ) buf.push(lines[i++]);
+      html += `<p>${buf.map(inline).join('<br>')}</p>`;
+    }
+    return html;
+  }
+
+  // ---------- 데이터 불러오기 ----------
+  async function bootstrap() {
+    const data = await api('/api/bootstrap');
+    state.members = data.members;
+    state.byId = Object.fromEntries(data.members.map((m) => [m.id, m]));
+    state.rooms = data.rooms;
+    state.approvals = data.approvals;
+    state.status = data.status;
+    state.jobs = Object.fromEntries(data.jobs.map((j) => [j.id, j]));
+    buildMentionRe();
+    if (!state.currentRoomId || !room()) {
+      const saved = localStorageGet('teamag.lastRoom');
+      state.currentRoomId = (saved && room(saved) ? saved : state.rooms.find((r) => r.id === 'team-all')?.id) || state.rooms[0]?.id;
+    }
+    renderAll();
+    if (state.currentRoomId) await loadMessages(state.currentRoomId, true);
+  }
+
+  async function loadMessages(roomId, reset) {
+    const list = state.messages[roomId] || [];
+    const before = !reset && list.length ? list[0].id : undefined;
+    const data = await api(`/api/rooms/${encodeURIComponent(roomId)}/messages?limit=60${before ? `&before=${before}` : ''}`);
+    state.hasMore[roomId] = data.messages.length === 60;
+    state.messages[roomId] = reset ? data.messages : [...data.messages, ...list];
+    if (roomId === state.currentRoomId) {
+      renderMain(reset ? 'bottom' : 'keep-top');
+      markRead();
+    }
+  }
+
+  function localStorageGet(k) {
+    try { return localStorage.getItem(k); } catch { return null; }
+  }
+  function localStorageSet(k, v) {
+    try { localStorage.setItem(k, v); } catch { /* 저장 못 해도 계속 */ }
+  }
+
+  async function refreshStatus() {
+    try {
+      state.status = await api('/api/status');
+      renderUsage();
+    } catch { /* 다음에 */ }
+  }
+
+  function markRead() {
+    const r = room();
+    const list = state.messages[state.currentRoomId] || [];
+    if (!r || !list.length || document.hidden) return;
+    const lastId = list[list.length - 1].id;
+    if (r.unread || lastId > r.lastReadId) {
+      r.unread = 0;
+      r.lastReadId = lastId;
+      renderRoomList();
+      post(`/api/rooms/${encodeURIComponent(r.id)}/read`, { lastId }).catch(() => {});
+    }
+  }
+
+  // ---------- 실시간 이벤트 ----------
+  function connect() {
+    const es = new EventSource('/api/events');
+    es.onopen = () => {
+      if (!state.connected) {
+        state.connected = true;
+        document.querySelector('.conn-lost')?.remove();
+        bootstrap().catch(() => {});
+      }
+    };
+    es.onerror = () => {
+      if (state.connected) {
+        state.connected = false;
+        const bar = document.createElement('div');
+        bar.className = 'conn-lost';
+        bar.textContent = 'Team AG 서버와 연결이 끊겼습니다. 다시 연결하는 중… (서버가 꺼졌다면 Team AG를 다시 실행하세요)';
+        document.body.appendChild(bar);
+      }
+    };
+    es.addEventListener('message', (e) => onMessage(JSON.parse(e.data)));
+    es.addEventListener('job', (e) => onJob(JSON.parse(e.data)));
+    es.addEventListener('approvals', (e) => {
+      state.approvals = JSON.parse(e.data);
+      renderApprovalsAndWorking();
+      renderBanner();
+      renderRoomList();
+    });
+    es.addEventListener('rooms', (e) => {
+      const fresh = JSON.parse(e.data);
+      state.rooms = fresh;
+      if (!room()) state.currentRoomId = 'team-all';
+      renderAll();
+    });
+    es.addEventListener('status', (e) => {
+      state.status = JSON.parse(e.data);
+      renderUsage();
+    });
+  }
+
+  function onMessage(msg) {
+    const list = state.messages[msg.roomId];
+    if (list && !list.some((m) => m.id === msg.id)) list.push(msg);
+    const r = room(msg.roomId);
+    if (r) {
+      r.lastMessage = msg;
+      if (msg.roomId !== state.currentRoomId || document.hidden) {
+        if (msg.authorKind === 'agent') r.unread = (r.unread || 0) + 1;
+      }
+    }
+    renderRoomList();
+    if (msg.roomId === state.currentRoomId) {
+      if (state.tab === 'chat') renderMessages('stick');
+      else renderFiles();
+      markRead();
+    }
+  }
+
+  function onJob(job) {
+    state.jobs[job.id] = job;
+    if (!['queued', 'running'].includes(job.status)) {
+      setTimeout(() => {
+        delete state.jobs[job.id];
+        renderApprovalsAndWorking();
+        renderRoomList();
+        renderHeader();
+      }, 300);
+      refreshStatus();
+    }
+    renderRoomList();
+    if (job.roomId === state.currentRoomId) {
+      renderApprovalsAndWorking();
+      renderHeader();
+    }
+  }
+
+  const activeJobsIn = (roomId) =>
+    Object.values(state.jobs).filter((j) => j.roomId === roomId && ['queued', 'running'].includes(j.status));
+
+  // ---------- 그리기 ----------
+  function renderAll() {
+    renderRoomList();
+    renderUsage();
+    renderMain('bottom');
+  }
+
+  function previewText(r) {
+    const m = r.lastMessage;
+    if (!m) return r.kind === 'dm' ? (state.byId[r.memberIds[0]]?.role || '') : `팀원 ${r.memberIds.length}명`;
+    const who = m.authorKind === 'user' ? '나' : m.authorKind === 'system' ? '안내' : state.byId[m.authorId]?.name || '';
+    const text = m.text.replace(/[#*`>|]/g, '').replace(/\s+/g, ' ').trim() || (m.files.length ? '파일' : m.attachments.length ? '첨부' : '');
+    return `${who}: ${text}`;
+  }
+
+  function roomItemHtml(r) {
+    const working = activeJobsIn(r.id).length > 0;
+    const pending = state.approvals.some((a) => a.roomId === r.id);
+    return `<button class="room-item ${r.id === state.currentRoomId && state.view === 'chat' ? 'active' : ''}" data-room="${esc(r.id)}" type="button">
+      ${avatarHtml(r)}
+      <div class="info">
+        <div class="row1"><span class="name">${esc(r.name)}</span>${r.kind === 'group' ? `<span class="time">${r.memberIds.length}명</span>` : ''}
+          ${r.lastMessage ? `<span class="time">${esc(timeText(r.lastMessage.createdAt, true))}</span>` : ''}</div>
+        <div class="row2"><span class="preview">${esc(previewText(r))}</span>
+          ${pending ? '<span class="badge" title="승인 대기" style="background:#F59E0B">!</span>' : ''}
+          ${working ? '<span class="working-dot" title="작업 중"></span>' : ''}
+          ${r.unread ? `<span class="badge">${r.unread > 99 ? '99+' : r.unread}</span>` : ''}</div>
+      </div>
+    </button>`;
+  }
+
+  function renderRoomList() {
+    const q = state.search.trim().toLowerCase();
+    const match = (r) =>
+      !q || r.name.toLowerCase().includes(q) || roomMembers(r).some((m) => m.name.toLowerCase().includes(q) || m.role.toLowerCase().includes(q));
+    const groups = state.rooms.filter((r) => r.kind === 'group' && match(r));
+    const order = (a, b) => (b.pinned - a.pinned) || ((b.lastMessage?.id || 0) - (a.lastMessage?.id || 0));
+    groups.sort(order);
+    const dms = state.rooms.filter((r) => r.kind === 'dm' && match(r));
+    $('roomList').innerHTML = `
+      <div class="section-title">단체방 · ${groups.length}</div>
+      ${groups.map(roomItemHtml).join('') || '<div class="section-title" style="font-weight:400">검색 결과 없음</div>'}
+      <div class="section-title">팀원 1:1 · ${dms.length}</div>
+      ${dms.map(roomItemHtml).join('')}`;
+  }
+
+  function renderUsage() {
+    const s = state.status;
+    if (!s) return;
+    const sub = s.usage.subscription;
+    const bar = (v, warnAt) => `<div class="meter"><i class="${v >= warnAt ? 'warn' : ''}" style="width:${Math.min(100, v || 0)}%"></i></div>`;
+    const top = Math.max(...(s.alerts?.weeklyPercent || [80]));
+    $('usage').innerHTML = `
+      ${s.usingApiKey ? '<div class="warn">연결: <b>API 키</b> (구독 아님)</div>' : ''}
+      ${sub.fiveHour !== null ? `<div>현재 세션 <b>${sub.fiveHour}%</b></div>${bar(sub.fiveHour, 80)}` : '<div>구독 사용률: 첫 작업 후 표시</div>'}
+      ${sub.weekly !== null ? `<div>이번 주 <b class="${sub.weekly >= top ? 'warn' : ''}">${sub.weekly}%</b></div>${bar(sub.weekly, top)}` : ''}
+      <div>동시 작업 <b>${s.concurrency.running}/${s.concurrency.limit}</b>${s.concurrency.waiting ? ` · 대기 ${s.concurrency.waiting}` : ''} · 오늘 ${s.usage.today.calls}회</div>`;
+    checkUsageAlerts(sub, s.alerts || {});
+  }
+
+  // 설정한 기준(예: 10·50·80%)을 새로 넘을 때마다 한 번씩 알린다
+  function checkUsageAlerts(sub, alerts) {
+    const check = (kind, label, value, levels, resetsAt) => {
+      if (value === null || value === undefined || !levels || !levels.length) return;
+      const crossed = levels.filter((l) => value >= l);
+      if (!crossed.length) return;
+      const top = Math.max(...crossed);
+      const key = `teamag.alert.${kind}`;
+      let saved = {};
+      try { saved = JSON.parse(localStorageGet(key) || '{}'); } catch { saved = {}; }
+      if (saved.resetsAt !== resetsAt) saved = { resetsAt, level: 0 };
+      if (top > saved.level) {
+        saved.level = top;
+        localStorageSet(key, JSON.stringify(saved));
+        const when = resetsAt
+          ? ` · ${new Date(resetsAt * 1000).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })} 초기화`
+          : '';
+        toast(`구독 ${label} 한도의 ${top}%를 넘었습니다 (현재 ${value}%)${when}`);
+      }
+    };
+    check('weekly', '주간', sub.weekly, alerts.weeklyPercent, sub.weeklyResetsAt);
+    check('fiveHour', '5시간', sub.fiveHour, alerts.fiveHourPercent, sub.fiveHourResetsAt);
+  }
+
+  function renderMain(scroll) {
+    const main = $('main');
+    document.getElementById('navChat').classList.toggle('active', state.view === 'chat');
+    document.getElementById('navTeam').classList.toggle('active', state.view === 'team');
+    if (state.view === 'team') {
+      main.innerHTML = `<div class="room-head"><button class="icon-btn back-btn" data-back type="button" aria-label="뒤로">‹</button>
+        <div class="title"><h2>팀원 ${state.members.length}명</h2><div class="sub">역할·말투·모델은 personas 폴더의 파일에서 고칩니다</div></div></div>
+        <div class="member-grid">${state.members.map(memberCardHtml).join('')}</div>`;
+      return;
+    }
+    const r = room();
+    if (!r) {
+      main.innerHTML = '<div class="empty-state"><div class="big">방이 없습니다</div></div>';
+      return;
+    }
+    main.innerHTML = `
+      <div class="room-head" id="roomHead"></div>
+      <div id="bannerSlot"></div>
+      <div class="messages ${state.tab === 'chat' ? '' : 'hidden'}" id="messages"></div>
+      <div class="files-view ${state.tab === 'files' ? '' : 'hidden'}" id="filesView"></div>
+      <div id="approvalSlot" class="${state.tab === 'chat' ? '' : 'hidden'}"></div>
+      <div class="working ${state.tab === 'chat' ? '' : 'hidden'}" id="working"></div>
+      <div class="composer ${state.tab === 'chat' ? '' : 'hidden'}" id="composer">
+        <div class="mention-pop hidden" id="mentionPop"></div>
+        <div class="composer-box">
+          <div class="att-row" id="attRow"></div>
+          <textarea id="input" rows="1" placeholder="${r.kind === 'group' ? '메시지 입력 · @로 팀원 호출 (멘션이 없으면 팀장이 받습니다)' : `${esc(r.name)}에게 메시지 보내기`}"></textarea>
+          <div class="tools">
+            <input type="file" id="fileInput" multiple hidden>
+            <button class="icon-btn" id="attachBtn" type="button" title="파일 첨부 (끌어다 놓기, Ctrl+V도 됩니다)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>
+            </button>
+            ${r.kind === 'group' ? `<button class="icon-btn" id="atBtn" type="button" title="팀원 멘션"><b style="font-size:16px">@</b></button>` : ''}
+            <span class="hint">Enter 보내기 · Shift+Enter 줄바꿈 · 25MB 이하 파일</span>
+            <button class="btn primary" id="sendBtn" type="button">보내기</button>
+          </div>
+        </div>
+      </div>`;
+    renderHeader();
+    renderBanner();
+    if (state.tab === 'chat') {
+      renderMessages(scroll);
+      renderApprovalsAndWorking();
+      renderAttachments();
+      bindComposer();
+    } else renderFiles();
+  }
+
+  function memberCardHtml(m) {
+    const k = modelKey(m.model);
+    return `<div class="member-card">
+      <div class="top">${avatarHtml(m, 'lg')}<div><h4>${esc(m.name)}</h4><div class="role">${esc(m.role)}</div></div></div>
+      <div class="role">말투: ${esc(m.tone)}</div>
+      <div class="tags"><span class="tag ${k}">${MODEL_LABEL[k]}</span>${(m.capabilities || []).map((c) => `<span class="tag cap">${CAP_LABEL[c] || esc(c)}</span>`).join('')}</div>
+      <div><button class="btn small" data-open-dm="${esc(m.id)}" type="button">1:1 대화</button></div>
+    </div>`;
+  }
+
+  function renderHeader() {
+    const head = $('roomHead');
+    const r = room();
+    if (!head || !r) return;
+    const members = roomMembers(r);
+    const running = activeJobsIn(r.id).length;
+    const sub = r.kind === 'group' ? `팀원 ${members.length}명` : esc(members[0]?.role || '');
+    head.innerHTML = `
+      <button class="icon-btn back-btn" data-back type="button" aria-label="목록으로">‹</button>
+      ${avatarHtml(r, 'lg')}
+      <div class="title"><h2>${esc(r.name)}</h2><div class="sub">${sub}</div></div>
+      ${r.kind === 'group' ? `<div class="stack" title="${esc(members.map((m) => m.name).join(', '))}">${members.slice(0, 6).map((m) => avatarHtml(m, 'sm')).join('')}${members.length > 6 ? `<div class="avatar sm group">+${members.length - 6}</div>` : ''}</div>` : ''}
+      <div class="tabs">
+        <button class="tab ${state.tab === 'chat' ? 'active' : ''}" data-tab="chat" type="button">채팅</button>
+        <button class="tab ${state.tab === 'files' ? 'active' : ''}" data-tab="files" type="button">파일</button>
+      </div>
+      <div class="head-actions">
+        ${running ? `<button class="btn stop" data-stop type="button">작업 중단 (${running})</button>` : ''}
+        ${r.kind === 'group' ? '<button class="btn" data-manage type="button">방 설정</button>' : '<button class="btn" data-reset type="button" title="이 팀원이 이전 대화를 잊고 새로 시작합니다">새 대화</button>'}
+      </div>`;
+  }
+
+  function renderBanner() {
+    const slot = $('bannerSlot');
+    if (!slot) return;
+    const others = state.approvals.filter((a) => a.roomId !== state.currentRoomId);
+    if (!others.length) { slot.innerHTML = ''; return; }
+    const target = others[0];
+    const rname = room(target.roomId)?.name || '';
+    slot.innerHTML = `<button class="banner" data-goto="${esc(target.roomId)}" type="button">승인 대기 ${others.length}건 · ${esc(target.memberName)} (${esc(rname)}) · 눌러서 확인</button>`;
+  }
+
+  function fileCardHtml(roomId, f) {
+    const ext = (baseName(f.path).split('.').pop() || '').toLowerCase();
+    const cls = isImage(f.path) ? 'img' : ['html', 'htm'].includes(ext) ? 'html' : ext === 'md' ? 'md' : ext === 'csv' ? 'csv' : ext === 'pdf' ? 'pdf' : ['js', 'mjs', 'ts', 'py', 'json', 'css'].includes(ext) ? 'code' : '';
+    const name = f.name || baseName(f.path);
+    return `<a class="file-card" href="${fileUrl(roomId, f.path)}" target="_blank" rel="noopener" title="${esc(f.path)}">
+      <span class="ext ${cls}">${esc(ext.toUpperCase().slice(0, 4) || 'FILE')}</span>
+      <span class="txt"><div class="fn">${esc(name)}</div><div class="fs">${f.size !== undefined ? sizeText(f.size) : ''}${ext === 'html' ? ' · 누르면 화면으로 열림' : ''}</div></span>
+    </a>`;
+  }
+
+  function messageHtml(m, prev) {
+    const sameAuthor = prev && prev.authorKind === m.authorKind && prev.authorId === m.authorId && prev.authorKind !== 'system' &&
+      new Date(m.createdAt) - new Date(prev.createdAt) < 5 * 60 * 1000;
+    let dayLine = '';
+    if (!prev || new Date(prev.createdAt).toDateString() !== new Date(m.createdAt).toDateString()) {
+      dayLine = `<div class="day">${esc(dayText(m.createdAt))}</div>`;
+    }
+    if (m.authorKind === 'system') {
+      return `${dayLine}<div class="system ${m.meta?.error ? 'error' : ''}">${inline(m.text)}</div>`;
+    }
+    const files = [...(m.attachments || []), ...(m.files || [])];
+    const filesHtml = files.length
+      ? `<div class="files">${files.map((f) => fileCardHtml(m.roomId, f)).join('')}</div>${files.filter((f) => isImage(f.path)).slice(0, 3).map((f) => `<img class="thumb" src="${fileUrl(m.roomId, f.path)}" alt="${esc(baseName(f.path))}" loading="lazy">`).join('')}`
+      : '';
+    if (m.authorKind === 'user') {
+      return `${dayLine}<div class="msg me ${sameAuthor && !dayLine ? 'cont' : 'first'}"><div class="body">
+        ${m.text ? `<div class="bubble md">${md(m.text)}</div>` : ''}${filesHtml}
+        <div class="meta">${esc(timeText(m.createdAt))}</div></div></div>`;
+    }
+    const who = state.byId[m.authorId] || { name: m.authorId, color: '#64748B' };
+    const meta = m.meta || {};
+    const metaBits = [];
+    if (meta.model) metaBits.push(MODEL_LABEL[modelKey(meta.model)]);
+    if (meta.durationMs) metaBits.push(`${(meta.durationMs / 1000).toFixed(0)}초`);
+    if (meta.toolCalls) metaBits.push(`도구 ${meta.toolCalls}회`);
+    if (meta.tokens) metaBits.push(`토큰 ${Number(meta.tokens).toLocaleString('ko-KR')}`);
+    const cont = sameAuthor && !dayLine;
+    return `${dayLine}<div class="msg ${cont ? 'cont' : 'first'}">${avatarHtml(who)}<div class="body">
+      ${cont ? '' : `<div class="who"><b>${esc(who.name)}</b><span class="ai-badge">AI</span><time>${esc(timeText(m.createdAt))}</time></div>`}
+      <div class="bubble md">${md(m.text)}</div>${filesHtml}
+      ${metaBits.length ? `<div class="meta">${esc(metaBits.join(' · '))}</div>` : ''}</div></div>`;
+  }
+
+  function renderMessages(scroll) {
+    const box = $('messages');
+    if (!box) return;
+    const list = state.messages[state.currentRoomId];
+    const r = room();
+    if (!list) { box.innerHTML = '<div class="empty-state">불러오는 중…</div>'; return; }
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    const prevHeight = box.scrollHeight;
+    if (!list.length) {
+      box.innerHTML = r.kind === 'group'
+        ? `<div class="empty-state"><div class="big">${esc(r.name)}</div>팀원 ${r.memberIds.length}명이 있는 단체방입니다.<br>@이름 으로 팀원을 부르거나, 멘션 없이 보내면 팀장이 받아서 필요한 팀원에게 나눠 맡깁니다.<br><br>예: "재즈 즉흥연주 연습 앱 기획을 시작해줘. 시장 조사와 메인 화면 시안까지"</div>`
+        : `<div class="empty-state"><div class="big">${esc(r.name)}</div>${esc(state.byId[r.memberIds[0]]?.role || '')}<br><br>예: "자기소개와 내가 맡길 수 있는 일을 알려줘"</div>`;
+      return;
+    }
+    let html = state.hasMore[state.currentRoomId] ? '<button class="btn small load-more" data-more type="button">이전 메시지 더 보기</button>' : '';
+    list.forEach((m, i) => { html += messageHtml(m, list[i - 1]); });
+    box.innerHTML = html;
+    if (scroll === 'bottom' || (scroll === 'stick' && nearBottom)) box.scrollTop = box.scrollHeight;
+    else if (scroll === 'keep-top') box.scrollTop = box.scrollHeight - prevHeight;
+  }
+
+  function renderApprovalsAndWorking() {
+    const slot = $('approvalSlot');
+    const work = $('working');
+    if (!slot || !work) return;
+    const mine = state.approvals.filter((a) => a.roomId === state.currentRoomId);
+    slot.innerHTML = mine.map((a) => `<div class="approval">
+        <h4>${esc(a.memberName)}: ${esc(a.summary)} 승인 요청</h4>
+        ${a.note ? `<p>${esc(a.note)}</p>` : ''}
+        <pre>${esc(a.detail)}</pre>
+        <div class="row"><button class="btn small danger" data-approve="${esc(a.id)}" data-allow="0" type="button">거부</button>
+        <button class="btn small allow" data-approve="${esc(a.id)}" data-allow="1" type="button">허용</button></div>
+      </div>`).join('');
+    const jobs = activeJobsIn(state.currentRoomId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    work.innerHTML = jobs.map((j) => {
+      const m = state.byId[j.memberId];
+      const last = j.activity[j.activity.length - 1]?.text;
+      const label = j.status === 'queued' ? '차례를 기다리는 중' : j.waitingApproval ? '승인을 기다리는 중' : last || (j.reason === 'resume' ? '팀원 결과를 정리하는 중' : '생각하는 중');
+      return `<div class="work-row">${avatarHtml(m, 'sm')}<b>${esc(m?.name || j.memberName)}</b>
+        <span class="dots"><i></i><i></i><i></i></span><span class="act">${esc(label)}</span></div>`;
+    }).join('');
+    const box = $('messages');
+    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
+  }
+
+  async function renderFiles() {
+    const view = $('filesView');
+    if (!view) return;
+    const r = room();
+    view.innerHTML = '<div class="empty-state">불러오는 중…</div>';
+    try {
+      const data = await api(`/api/rooms/${encodeURIComponent(r.id)}/files`);
+      const outputs = data.files.filter((f) => f.kind === 'output');
+      const uploads = data.files.filter((f) => f.kind === 'upload');
+      const rows = (list) => list.map((f) => `<tr>
+          <td>${fileCardHtml(r.id, f)}</td>
+          <td class="who">${esc(f.authorId === 'user' ? '나' : state.byId[f.authorId]?.name || '')}</td>
+          <td class="when">${esc(timeText(f.createdAt, true))}</td>
+          <td class="size"><a href="${fileUrl(r.id, f.path, true)}">내려받기</a></td></tr>`).join('');
+      view.innerHTML = `<div class="folder">이 방의 폴더: ${esc(data.folder)}<br>팀원들은 이 폴더를 함께 씁니다. 탐색기에서 직접 열어도 됩니다.</div>
+        <h3>팀원이 만든 결과물 · ${outputs.length}</h3>
+        ${outputs.length ? `<table class="file-table">${rows(outputs)}</table>` : '<div class="empty-state" style="margin:20px 0">아직 결과물이 없습니다.</div>'}
+        <h3>내가 보낸 첨부 · ${uploads.length}</h3>
+        ${uploads.length ? `<table class="file-table">${rows(uploads)}</table>` : '<div class="empty-state" style="margin:20px 0">아직 첨부한 파일이 없습니다.</div>'}`;
+    } catch (err) {
+      view.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderAttachments() {
+    const row = $('attRow');
+    if (!row) return;
+    const list = state.attach[state.currentRoomId] || [];
+    row.innerHTML = list.map((a, i) => `<span class="att-chip">${esc(a.name)} ${a.uploading ? '(올리는 중…)' : `(${sizeText(a.size)})`}
+      <button type="button" data-remove-att="${i}" aria-label="첨부 빼기">×</button></span>`).join('');
+  }
+
+  // ---------- 입력창 ----------
+  let mentionState = null; // { start, query, items, index }
+
+  function bindComposer() {
+    const input = $('input');
+    if (!input) return;
+    input.value = state.drafts[state.currentRoomId] || '';
+    autosize();
+    input.addEventListener('input', () => {
+      state.drafts[state.currentRoomId] = input.value;
+      autosize();
+      updateMentionPop();
+    });
+    input.addEventListener('keydown', onComposerKey);
+    input.addEventListener('click', updateMentionPop);
+    input.addEventListener('blur', () => setTimeout(closeMentionPop, 150));
+    input.addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.files || [])];
+      if (files.length) { e.preventDefault(); addFiles(files); }
+    });
+    $('sendBtn').addEventListener('click', send);
+    $('attachBtn').addEventListener('click', () => $('fileInput').click());
+    $('fileInput').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
+    $('atBtn')?.addEventListener('click', () => {
+      const pos = input.selectionStart;
+      const before = input.value.slice(0, pos);
+      const pad = before && !/\s$/.test(before) ? ' ' : '';
+      input.value = `${before}${pad}@${input.value.slice(pos)}`;
+      input.focus();
+      input.selectionStart = input.selectionEnd = pos + pad.length + 1;
+      updateMentionPop();
+    });
+    setTimeout(() => input.focus(), 50);
+  }
+
+  function autosize() {
+    const el = $('input');
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }
+
+  function updateMentionPop() {
+    const input = $('input');
+    const r = room();
+    if (!input || !r || r.kind !== 'group') return closeMentionPop();
+    const before = input.value.slice(0, input.selectionStart);
+    const m = before.match(/(^|\s)@([^\s@]{0,20})$/);
+    if (!m) return closeMentionPop();
+    const q = m[2].toLowerCase();
+    const items = roomMembers(r).filter((x) => !q || x.name.toLowerCase().includes(q) || x.name.replace(/[\s·]/g, '').toLowerCase().includes(q) || x.id.includes(q));
+    if (!items.length) return closeMentionPop();
+    mentionState = { start: before.length - m[2].length - 1, items, index: Math.min(mentionState?.index || 0, items.length - 1) };
+    const pop = $('mentionPop');
+    pop.innerHTML = items.map((x, i) => `<div class="mention-item ${i === mentionState.index ? 'active' : ''}" data-pick="${i}">
+      ${avatarHtml(x, 'sm')}<div style="min-width:0"><b>${esc(x.name)}</b><div class="r">${esc(x.role)}</div></div></div>`).join('');
+    pop.classList.remove('hidden');
+  }
+
+  function closeMentionPop() {
+    mentionState = null;
+    $('mentionPop')?.classList.add('hidden');
+  }
+
+  function pickMention(i) {
+    const input = $('input');
+    if (!mentionState || !input) return;
+    const m = mentionState.items[i];
+    const end = input.selectionStart;
+    input.value = `${input.value.slice(0, mentionState.start)}@${m.name} ${input.value.slice(end)}`;
+    const pos = mentionState.start + m.name.length + 2;
+    input.selectionStart = input.selectionEnd = pos;
+    state.drafts[state.currentRoomId] = input.value;
+    closeMentionPop();
+    input.focus();
+  }
+
+  function onComposerKey(e) {
+    if (mentionState) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = mentionState.items.length;
+        mentionState.index = (mentionState.index + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+        updateMentionPop();
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing) {
+        e.preventDefault();
+        pickMention(mentionState.index);
+        return;
+      }
+      if (e.key === 'Escape') { closeMentionPop(); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  }
+
+  async function addFiles(files) {
+    const roomId = state.currentRoomId;
+    const list = (state.attach[roomId] = state.attach[roomId] || []);
+    for (const file of files) {
+      if (file.size > 25 * 1024 * 1024) { toast(`${file.name}: 25MB 이하 파일만 첨부할 수 있습니다.`); continue; }
+      const item = { name: file.name || '붙여넣은 이미지.png', size: file.size, uploading: true };
+      list.push(item);
+      renderAttachments();
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(roomId)}/upload`, {
+          method: 'POST',
+          headers: { ...HDR, 'X-Filename': encodeURIComponent(item.name) },
+          body: file,
+        });
+        Object.assign(item, { path: data.path, size: data.size, uploading: false });
+      } catch (err) {
+        list.splice(list.indexOf(item), 1);
+        toast(`${item.name}: ${err.message}`);
+      }
+      if (state.currentRoomId === roomId) renderAttachments();
+    }
+  }
+
+  async function send() {
+    const r = room();
+    const input = $('input');
+    if (!r || !input) return;
+    const text = input.value.trim();
+    const atts = state.attach[r.id] || [];
+    if (atts.some((a) => a.uploading)) { toast('첨부 파일을 올리는 중입니다. 잠시 후 보내 주세요.'); return; }
+    if (!text && !atts.length) return;
+    $('sendBtn').disabled = true;
+    try {
+      await post(`/api/rooms/${encodeURIComponent(r.id)}/messages`, { text, attachments: atts.map((a) => ({ name: a.name, path: a.path })) });
+      input.value = '';
+      state.drafts[r.id] = '';
+      state.attach[r.id] = [];
+      renderAttachments();
+      autosize();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      const btn = $('sendBtn');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // ---------- 모달 ----------
+  function openRoomModal(existing) {
+    const selected = new Set(existing ? existing.memberIds : ['leader']);
+    const root = $('modalRoot');
+    const render = () => {
+      root.innerHTML = `<div class="modal-bg" data-close-modal>
+        <div class="modal" role="dialog" aria-modal="true">
+          <h3>${existing ? '방 설정' : '새 단체방'}</h3>
+          <label class="field" for="roomName">방 이름</label>
+          <input type="text" id="roomName" maxlength="60" placeholder="예: EzImprovJazz 프로젝트" value="${esc(existing?.name || '')}">
+          <label class="field">참여 팀원 · ${selected.size}명 <a href="#" data-all style="margin-left:8px">전체</a> <a href="#" data-none style="margin-left:6px">팀장만</a></label>
+          <div class="pick-grid">${state.members.map((m) => `<label class="pick ${selected.has(m.id) ? 'on' : ''}">
+              <input type="checkbox" data-pick-member="${esc(m.id)}" ${selected.has(m.id) ? 'checked' : ''}>
+              ${avatarHtml(m, 'sm')}<span><b>${esc(m.name)}</b><div class="r">${esc(MODEL_LABEL[modelKey(m.model)])}</div></span></label>`).join('')}</div>
+          <p class="note">팀장이 있으면 멘션 없이 보낸 메시지를 팀장이 받아 필요한 팀원에게 나눠 맡깁니다. 팀원이 많을수록 사용량이 늘 수 있습니다.</p>
+          <div class="actions">
+            ${existing && existing.id !== 'team-all' ? '<button class="btn danger left" data-delete-room type="button">방 삭제</button>' : ''}
+            <button class="btn" data-close-modal type="button">취소</button>
+            <button class="btn primary" data-save-room type="button">${existing ? '저장' : '만들기'}</button>
+          </div>
+        </div></div>`;
+    };
+    render();
+    root.onclick = async (e) => {
+      if (e.target.matches('[data-close-modal]')) { root.innerHTML = ''; root.onclick = null; return; }
+      const nameNow = () => $('roomName')?.value || '';
+      if (e.target.closest('[data-all]')) { e.preventDefault(); const n = nameNow(); state.members.forEach((m) => selected.add(m.id)); render(); $('roomName').value = n; return; }
+      if (e.target.closest('[data-none]')) { e.preventDefault(); const n = nameNow(); selected.clear(); selected.add('leader'); render(); $('roomName').value = n; return; }
+      const cb = e.target.closest('[data-pick-member]');
+      if (cb) {
+        const n = nameNow();
+        if (cb.checked) selected.add(cb.dataset.pickMember); else selected.delete(cb.dataset.pickMember);
+        render();
+        $('roomName').value = n;
+        return;
+      }
+      if (e.target.closest('[data-delete-room]')) {
+        if (!confirm(`"${existing.name}" 방을 삭제할까요?\n대화 기록이 지워집니다. 방 폴더의 파일은 그대로 남습니다.`)) return;
+        try {
+          await post(`/api/rooms/${encodeURIComponent(existing.id)}/delete`);
+          root.innerHTML = '';
+          state.currentRoomId = 'team-all';
+          await bootstrap();
+        } catch (err) { toast(err.message); }
+        return;
+      }
+      if (e.target.closest('[data-save-room]')) {
+        const name = nameNow().trim();
+        if (!name) { toast('방 이름을 입력하세요.'); return; }
+        if (!selected.size) { toast('팀원을 한 명 이상 고르세요.'); return; }
+        try {
+          if (existing) {
+            await post(`/api/rooms/${encodeURIComponent(existing.id)}/update`, { name, memberIds: [...selected] });
+          } else {
+            const data = await post('/api/rooms', { name, memberIds: [...selected] });
+            if (!state.rooms.some((x) => x.id === data.room.id)) state.rooms.push(data.room);
+            openRoom(data.room.id);
+          }
+          root.innerHTML = '';
+          root.onclick = null;
+        } catch (err) { toast(err.message); }
+      }
+    };
+    setTimeout(() => $('roomName')?.focus(), 30);
+  }
+
+  // ---------- 방 열기와 이벤트 ----------
+  async function openRoom(id) {
+    state.view = 'chat';
+    state.tab = 'chat';
+    state.currentRoomId = id;
+    localStorageSet('teamag.lastRoom', id);
+    $('app').classList.add('in-room');
+    renderRoomList();
+    renderMain('bottom');
+    if (!state.messages[id]) await loadMessages(id, true).catch((err) => toast(err.message));
+    else markRead();
+  }
+
+  document.addEventListener('click', async (e) => {
+    const t = e.target;
+    const roomBtn = t.closest('[data-room]');
+    if (roomBtn) return openRoom(roomBtn.dataset.room);
+    if (t.closest('[data-tab]')) {
+      state.tab = t.closest('[data-tab]').dataset.tab;
+      return renderMain('bottom');
+    }
+    if (t.closest('[data-back]')) { $('app').classList.remove('in-room'); return; }
+    if (t.closest('[data-more]')) return loadMessages(state.currentRoomId, false);
+    if (t.closest('[data-manage]')) return openRoomModal(room());
+    if (t.closest('[data-goto]')) return openRoom(t.closest('[data-goto]').dataset.goto);
+    if (t.closest('[data-open-dm]')) return openRoom(`dm-${t.closest('[data-open-dm]').dataset.openDm}`);
+    const pick = t.closest('[data-pick]');
+    if (pick) { e.preventDefault(); return pickMention(Number(pick.dataset.pick)); }
+    const rm = t.closest('[data-remove-att]');
+    if (rm) {
+      (state.attach[state.currentRoomId] || []).splice(Number(rm.dataset.removeAtt), 1);
+      return renderAttachments();
+    }
+    const appr = t.closest('[data-approve]');
+    if (appr) {
+      appr.disabled = true;
+      try { await post(`/api/approvals/${appr.dataset.approve}`, { allow: appr.dataset.allow === '1' }); } catch (err) { toast(err.message); }
+      return;
+    }
+    if (t.closest('[data-stop]')) {
+      try { await post(`/api/rooms/${encodeURIComponent(state.currentRoomId)}/stop`); } catch (err) { toast(err.message); }
+      return;
+    }
+    if (t.closest('[data-reset]')) {
+      const r = room();
+      if (!confirm(`${r.name}이(가) 지금까지의 대화 맥락을 잊고 새로 시작합니다. 화면의 기록은 남습니다. 계속할까요?`)) return;
+      try {
+        await post(`/api/rooms/${encodeURIComponent(r.id)}/reset-member`, { memberId: r.memberIds[0] });
+        toast('새 대화로 시작합니다.');
+      } catch (err) { toast(err.message); }
+    }
+  });
+
+  $('newRoomBtn').addEventListener('click', () => openRoomModal(null));
+  $('search').addEventListener('input', (e) => { state.search = e.target.value; renderRoomList(); });
+  $('navChat').addEventListener('click', () => { state.view = 'chat'; renderRoomList(); renderMain('bottom'); });
+  $('navTeam').addEventListener('click', () => { state.view = 'team'; $('app').classList.add('in-room'); renderRoomList(); renderMain(); });
+  $('navFolder').addEventListener('click', () => toast(`작업 폴더: ${state.status?.workspace || ''} (방마다 하위 폴더가 있습니다)`));
+  $('navPower').addEventListener('click', async () => {
+    if (!confirm('Team AG를 끌까요? 진행 중인 작업도 멈춥니다.')) return;
+    try { await post('/api/shutdown'); } catch { /* 이미 꺼짐 */ }
+    document.body.innerHTML = '<div class="empty-state" style="margin-top:20vh"><div class="big">Team AG를 껐습니다</div>창을 닫으셔도 됩니다. 다시 쓰려면 바탕화면의 Team AG를 실행하세요.</div>';
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) markRead(); });
+
+  // 끌어다 놓기로 첨부
+  const app = $('app');
+  let dragDepth = 0;
+  app.addEventListener('dragenter', (e) => { if (state.view === 'chat' && state.tab === 'chat' && e.dataTransfer?.types?.includes('Files')) { dragDepth += 1; $('main').classList.add('dropzone'); } });
+  app.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('main').classList.remove('dropzone'); });
+  app.addEventListener('dragover', (e) => e.preventDefault());
+  app.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    $('main').classList.remove('dropzone');
+    if (state.view === 'chat' && state.tab === 'chat' && e.dataTransfer?.files?.length) addFiles([...e.dataTransfer.files]);
+  });
+
+  bootstrap()
+    .then(connect)
+    .catch((err) => {
+      $('main').innerHTML = `<div class="empty-state"><div class="big">Team AG에 연결할 수 없습니다</div>${esc(err.message)}</div>`;
+    });
+})();

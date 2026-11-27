@@ -1,0 +1,343 @@
+// Team AG 로컬 서버 (1단계: 메신저)
+// - 단체방·1:1방, 대화 저장, @멘션 협업, 방별 프로젝트 폴더
+// - 웹 검색·웹 페이지 읽기, 파일 첨부, 결과물 미리보기, 명령 실행 승인
+// - 실시간 화면 갱신(SSE), 사용량 표시
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { exec } from 'node:child_process';
+import { PATHS, ensureFolders, loadSettings } from './paths.mjs';
+import { loadPersonas, publicMember } from './personas.mjs';
+import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey } from './claude.mjs';
+import { summarizeUsage } from './usage.mjs';
+import { listApprovals, decideApproval, onApprovalsChange } from './approvals.mjs';
+import * as db from './db.mjs';
+import * as orch from './orchestrator.mjs';
+import { addClient, broadcast } from './events.mjs';
+import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
+
+const settings = loadSettings();
+setConcurrency(settings.proMode?.maxConcurrentMembers ?? 2);
+orch.configure(settings.chat || {});
+ensureFolders();
+db.ensureDefaultRooms(loadPersonas());
+
+const port = Number(process.env.TEAM_AG_PORT || settings.port || 3939);
+const appUrl = `http://localhost:${port}`;
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+onApprovalsChange((approvals) => broadcast('approvals', approvals));
+
+// ---- 도우미 ----
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+function readRaw(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(httpError(413, `파일이 너무 큽니다. ${Math.round(maxBytes / 1024 / 1024)}MB 이하만 보낼 수 있습니다.`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req) {
+  const buf = await readRaw(req, 300000);
+  try {
+    return buf.length ? JSON.parse(buf.toString('utf8')) : {};
+  } catch {
+    throw httpError(400, '요청 형식(JSON)이 올바르지 않습니다.');
+  }
+}
+
+// 다른 사이트나 결과물 HTML이 몰래 API를 호출하지 못하게 막는다.
+function isTrustedPost(req) {
+  if (req.headers['x-teamag'] !== '1') return false;
+  const origin = req.headers.origin;
+  return !origin || origin === appUrl || origin === `http://127.0.0.1:${port}`;
+}
+
+function statusPayload() {
+  return {
+    stage: '1',
+    plan: settings.plan,
+    concurrency: concurrencyState(),
+    usingApiKey: usingApiKey(),
+    usage: summarizeUsage(getLastRateLimit()),
+    alerts: settings.usageAlerts,
+    workspace: PATHS.workspace,
+    maxRuns: settings.chat?.maxAgentRunsPerRequest ?? 10,
+  };
+}
+
+function membersPayload() {
+  return loadPersonas().map((m) => ({ ...publicMember(m), toolList: toolsFor(m.capabilities) }));
+}
+
+function requireRoom(id) {
+  const room = db.getRoom(id);
+  if (!room) throw httpError(404, '방을 찾을 수 없습니다.');
+  return room;
+}
+
+const WEB_FILES = {
+  '/': 'index.html',
+  '/index.html': 'index.html',
+  '/app.js': 'app.js',
+  '/app.css': 'app.css',
+  '/favicon.ico': 'teamag.ico',
+  '/icon.svg': 'icon.svg',
+  '/manifest.webmanifest': 'manifest.webmanifest',
+};
+const WEB_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.ico': 'image/x-icon',
+  '.svg': 'image/svg+xml',
+  '.webmanifest': 'application/manifest+json',
+};
+
+function serveWeb(res, name) {
+  const full = path.join(PATHS.web, name);
+  fs.readFile(full, (err, data) => {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('파일을 찾을 수 없습니다.');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': WEB_TYPES[path.extname(name)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+    res.end(data);
+  });
+}
+
+// 방 폴더의 파일을 보여준다. HTML·SVG는 격리(sandbox)해서 앱 API에 접근하지 못하게 한다.
+function serveRoomFile(res, roomId, relPath, download) {
+  const room = db.getRoom(roomId);
+  const base = room ? ensureRoomDir(room) : null;
+  const full = base && relPath ? resolveInDir(base, relPath) : null;
+  if (!full || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('파일을 찾을 수 없습니다.');
+    return;
+  }
+  const type = contentTypeFor(full);
+  const headers = {
+    'Content-Type': type,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-modals allow-forms',
+  };
+  if (download || type === 'application/octet-stream') {
+    headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(full))}`;
+  }
+  res.writeHead(200, headers);
+  fs.createReadStream(full).pipe(res);
+}
+
+function openAppWindow() {
+  if (process.platform !== 'win32' || process.env.TEAM_AG_NO_BROWSER) return;
+  if (settings.appWindow?.enabled !== false) {
+    // 주소창 없는 앱 창(Edge 앱 모드). 실패하면 기본 브라우저로 연다.
+    exec(`cmd /c start "" msedge --app=${appUrl} --window-size=1440,920`, (err) => {
+      if (err) exec(`cmd /c start "" "${appUrl}"`);
+    });
+  } else {
+    exec(`cmd /c start "" "${appUrl}"`);
+  }
+}
+
+// ---- 라우팅 ----
+async function route(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const { pathname } = url;
+  const parts = pathname.split('/').filter(Boolean); // ['api','rooms',':id','messages']
+
+  if (req.method === 'GET') {
+    if (WEB_FILES[pathname]) return serveWeb(res, WEB_FILES[pathname]);
+    if (pathname === '/api/events') return addClient(req, res);
+    if (pathname === '/api/bootstrap') {
+      return sendJson(res, 200, {
+        members: membersPayload(),
+        rooms: db.listRooms(),
+        jobs: orch.activeJobs(),
+        approvals: listApprovals(),
+        status: statusPayload(),
+      });
+    }
+    if (pathname === '/api/status') return sendJson(res, 200, statusPayload());
+    if (pathname === '/api/rooms') return sendJson(res, 200, { rooms: db.listRooms() });
+    if (parts[0] === 'api' && parts[1] === 'rooms' && parts[2] && parts[3] === 'messages') {
+      requireRoom(parts[2]);
+      const before = Number(url.searchParams.get('before')) || undefined;
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 60, 200);
+      return sendJson(res, 200, { messages: db.listMessages(parts[2], { before, limit }) });
+    }
+    if (parts[0] === 'api' && parts[1] === 'rooms' && parts[2] && parts[3] === 'files') {
+      const room = requireRoom(parts[2]);
+      const base = ensureRoomDir(room);
+      const files = db
+        .roomFiles(room.id)
+        .map((f) => ({ ...f, ...(fileInfo(base, f.path) || { missing: true }) }))
+        .filter((f) => !f.missing);
+      return sendJson(res, 200, { files, folder: base });
+    }
+    if (parts[0] === 'files' && parts[1]) {
+      const rel = parts.slice(2).map(decodeURIComponent).join('/');
+      return serveRoomFile(res, decodeURIComponent(parts[1]), rel, url.searchParams.has('download'));
+    }
+    return sendJson(res, 404, { error: '없는 주소입니다.' });
+  }
+
+  if (req.method === 'POST') {
+    if (!isTrustedPost(req)) return sendJson(res, 403, { error: '허용되지 않은 요청입니다.' });
+
+    if (pathname === '/api/rooms') {
+      const body = await readJson(req);
+      const name = String(body.name || '').trim().slice(0, 60);
+      const valid = new Set(loadPersonas().map((m) => m.id));
+      const memberIds = (Array.isArray(body.memberIds) ? body.memberIds : []).filter((id) => valid.has(id));
+      if (!name) throw httpError(400, '방 이름을 입력하세요.');
+      if (!memberIds.length) throw httpError(400, '팀원을 한 명 이상 고르세요.');
+      const room = db.createRoom({ name, kind: 'group', memberIds });
+      ensureRoomDir(room);
+      broadcast('rooms', db.listRooms());
+      return sendJson(res, 200, { room });
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'rooms' && parts[2]) {
+      const room = requireRoom(parts[2]);
+      const action = parts[3];
+
+      if (action === 'messages') {
+        const body = await readJson(req);
+        const text = String(body.text || '').trim();
+        if (text.length > 20000) throw httpError(400, '메시지는 20,000자 이내로 보내주세요.');
+        const base = ensureRoomDir(room);
+        const attachments = (Array.isArray(body.attachments) ? body.attachments : [])
+          .slice(0, 10)
+          .map((a) => ({ name: String(a.name || path.basename(String(a.path || ''))), path: String(a.path || '') }))
+          .filter((a) => a.path.startsWith(`${UPLOADS_DIR}/`) && fileInfo(base, a.path))
+          .map((a) => ({ ...a, size: fileInfo(base, a.path).size }));
+        if (!text && !attachments.length) throw httpError(400, '메시지를 입력하세요.');
+        const result = orch.handleUserMessage(room.id, { text: text || '첨부 파일을 확인해 주세요.', attachments });
+        return sendJson(res, 200, result);
+      }
+      if (action === 'upload') {
+        const name = decodeURIComponent(String(req.headers['x-filename'] || 'file'));
+        const buf = await readRaw(req, MAX_UPLOAD_BYTES);
+        if (!buf.length) throw httpError(400, '빈 파일입니다.');
+        return sendJson(res, 200, saveUpload(ensureRoomDir(room), name, buf));
+      }
+      if (action === 'read') {
+        const body = await readJson(req);
+        db.markRead(room.id, Number(body.lastId) || 0);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (action === 'stop') {
+        return sendJson(res, 200, { stopped: orch.stopRoom(room.id) });
+      }
+      if (action === 'reset-member') {
+        const body = await readJson(req);
+        orch.resetMemberSession(room.id, String(body.memberId || ''));
+        return sendJson(res, 200, { ok: true });
+      }
+      if (action === 'update') {
+        const body = await readJson(req);
+        db.updateRoom(room.id, { name: room.kind === 'group' ? body.name : undefined, pinned: body.pinned });
+        if (room.kind === 'group' && Array.isArray(body.memberIds)) {
+          const valid = new Set(loadPersonas().map((m) => m.id));
+          const ids = body.memberIds.filter((id) => valid.has(id));
+          if (!ids.length) throw httpError(400, '팀원을 한 명 이상 남겨 주세요.');
+          db.setRoomMembers(room.id, ids);
+        }
+        broadcast('rooms', db.listRooms());
+        return sendJson(res, 200, { room: db.getRoom(room.id) });
+      }
+      if (action === 'delete') {
+        if (room.kind !== 'group' || room.id === 'team-all') throw httpError(400, '이 방은 지울 수 없습니다.');
+        orch.stopRoom(room.id);
+        db.deleteRoom(room.id);
+        broadcast('rooms', db.listRooms());
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    const approvalMatch = pathname.match(/^\/api\/approvals\/([\w-]+)$/);
+    if (approvalMatch) {
+      const body = await readJson(req);
+      const ok = decideApproval(approvalMatch[1], body.allow === true);
+      return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: '이미 처리되었거나 없는 승인 요청입니다.' });
+    }
+
+    if (pathname === '/api/shutdown') {
+      sendJson(res, 200, { ok: true });
+      console.log('  화면에서 Team AG 끄기를 눌러 종료합니다.');
+      setTimeout(() => process.exit(0), 300);
+      return;
+    }
+    return sendJson(res, 404, { error: '없는 주소입니다.' });
+  }
+  return sendJson(res, 405, { error: '지원하지 않는 요청입니다.' });
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    await route(req, res);
+  } catch (err) {
+    if (!err.status) console.error('[서버 오류]', err);
+    if (!res.headersSent) sendJson(res, err.status || 500, { error: String(err.message || err) });
+  }
+});
+
+// 사용량 정보는 30초마다 보낸다. (작업이 끝나면 화면이 따로 다시 가져간다)
+setInterval(() => broadcast('status', statusPayload()), 30000);
+
+server.on('error', async (err) => {
+  if (err.code === 'EADDRINUSE') {
+    // 이미 켜져 있으면 창만 다시 연다.
+    try {
+      const r = await fetch(`${appUrl}/api/status`);
+      if (r.ok) {
+        console.log('  Team AG가 이미 켜져 있어 창만 엽니다.');
+        openAppWindow();
+        setTimeout(() => process.exit(0), 1500);
+        return;
+      }
+    } catch {
+      /* Team AG가 아닌 다른 프로그램 */
+    }
+    console.error(`\n[실행 실패] ${port}번 포트를 다른 프로그램이 쓰고 있습니다. config/settings.json의 port 값을 바꾸세요.\n`);
+  } else {
+    console.error('[실행 실패]', err.message);
+  }
+  process.exit(1);
+});
+
+// 지금은 내 PC에서만 접속한다. 휴대폰 접속은 3단계에서 Tailscale로 연다.
+server.listen(port, '127.0.0.1', () => {
+  console.log('');
+  console.log('  Team AG가 켜졌습니다 (1단계 메신저)');
+  console.log(`  주소: ${appUrl}`);
+  console.log(`  팀원: ${loadPersonas().length}명 · 방: ${db.listRooms().length}개`);
+  console.log(`  작업 폴더: ${PATHS.workspace}`);
+  if (usingApiKey()) console.log('  주의: ANTHROPIC_API_KEY가 설정되어 있어 구독이 아닌 API 사용량으로 과금됩니다.');
+  console.log('  끄려면 앱의 [Team AG 끄기]를 누르거나 이 창을 닫으세요.');
+  console.log('');
+  if (settings.openBrowserOnStart) openAppWindow();
+});
