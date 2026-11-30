@@ -63,6 +63,11 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
 `);
+// 스레드 열 추가 (이전 버전 DB도 그대로 쓴다)
+if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'thread_id')) {
+  db.exec('ALTER TABLE messages ADD COLUMN thread_id INTEGER');
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages (room_id, thread_id)');
 
 const now = () => new Date().toISOString();
 const parse = (s) => {
@@ -85,6 +90,7 @@ function rowToMessage(r) {
     attachments: parse(r.attachments) || [],
     files: parse(r.files) || [],
     meta: parse(r.meta) || {},
+    threadId: r.thread_id ?? null,
     createdAt: r.created_at,
   };
 }
@@ -163,13 +169,40 @@ export function deleteRoom(id) {
 }
 
 // ---- 메시지 ----
-export function addMessage({ roomId, authorKind, authorId = null, text = '', attachments = [], files = [], meta = {} }) {
+export function addMessage({ roomId, authorKind, authorId = null, text = '', attachments = [], files = [], meta = {}, threadId = null }) {
   const res = db
     .prepare(
-      'INSERT INTO messages (room_id, author_kind, author_id, text, attachments, files, meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO messages (room_id, author_kind, author_id, text, attachments, files, meta, created_at, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
-    .run(roomId, authorKind, authorId, text, JSON.stringify(attachments), JSON.stringify(files), JSON.stringify(meta), now());
+    .run(roomId, authorKind, authorId, text, JSON.stringify(attachments), JSON.stringify(files), JSON.stringify(meta), now(), threadId);
   return getMessage(Number(res.lastInsertRowid));
+}
+
+// ---- 스레드 (요청 하나에 달린 팀 대화) ----
+// 채널 메시지(스레드 시작 글)에 달린 답글 수·마지막 시각·참여자
+export function threadSummaries(roomId, rootIds) {
+  if (!rootIds.length) return {};
+  const marks = rootIds.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT thread_id, COUNT(*) c, MAX(created_at) last_at, GROUP_CONCAT(DISTINCT author_id) authors
+       FROM messages WHERE room_id = ? AND thread_id IN (${marks}) GROUP BY thread_id`,
+    )
+    .all(roomId, ...rootIds);
+  return Object.fromEntries(
+    rows.map((r) => [r.thread_id, { count: r.c, lastAt: r.last_at, authors: String(r.authors || '').split(',').filter(Boolean) }]),
+  );
+}
+
+export function threadSummary(roomId, rootId) {
+  return { roomId, rootId, ...(threadSummaries(roomId, [rootId])[rootId] || { count: 0, lastAt: null, authors: [] }) };
+}
+
+export function listThread(roomId, rootId) {
+  const root = getMessage(rootId);
+  if (!root || root.roomId !== roomId) return null;
+  const replies = db.prepare('SELECT * FROM messages WHERE room_id = ? AND thread_id = ? ORDER BY id ASC LIMIT 500').all(roomId, rootId).map(rowToMessage);
+  return { root, replies };
 }
 
 // 메시지 meta에 값을 덧붙인다 (예: 사용자 평가 👍/👎)
@@ -185,11 +218,20 @@ export function getMessage(id) {
   return rowToMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(id));
 }
 
+// 채널 메시지만 (스레드 답글은 스레드 창에서 따로 불러온다). 스레드 시작 글에는 답글 요약을 붙인다.
 export function listMessages(roomId, { before, limit = 60 } = {}) {
   const rows = before
-    ? db.prepare('SELECT * FROM messages WHERE room_id = ? AND id < ? ORDER BY id DESC LIMIT ?').all(roomId, before, limit)
-    : db.prepare('SELECT * FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT ?').all(roomId, limit);
-  return rows.reverse().map(rowToMessage);
+    ? db.prepare('SELECT * FROM messages WHERE room_id = ? AND thread_id IS NULL AND id < ? ORDER BY id DESC LIMIT ?').all(roomId, before, limit)
+    : db.prepare('SELECT * FROM messages WHERE room_id = ? AND thread_id IS NULL ORDER BY id DESC LIMIT ?').all(roomId, limit);
+  const list = rows.reverse().map(rowToMessage);
+  const sums = threadSummaries(roomId, list.map((m) => m.id));
+  for (const m of list) if (sums[m.id]) m.thread = sums[m.id];
+  return list;
+}
+
+// 가장 최근 메시지 id (채널·스레드 모두)
+export function latestMessageId(roomId) {
+  return db.prepare('SELECT MAX(id) id FROM messages WHERE room_id = ?').get(roomId)?.id || 0;
 }
 
 export function messagesAfter(roomId, afterId, limit = 40) {

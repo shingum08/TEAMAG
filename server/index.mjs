@@ -197,6 +197,12 @@ async function route(req, res) {
       const limit = Math.min(Number(url.searchParams.get('limit')) || 60, 200);
       return sendJson(res, 200, { messages: db.listMessages(parts[2], { before, limit }) });
     }
+    if (parts[0] === 'api' && parts[1] === 'rooms' && parts[2] && parts[3] === 'threads' && parts[4]) {
+      requireRoom(parts[2]);
+      const t = db.listThread(parts[2], Number(parts[4]));
+      if (!t) throw httpError(404, '스레드를 찾을 수 없습니다.');
+      return sendJson(res, 200, t);
+    }
     if (parts[0] === 'api' && parts[1] === 'rooms' && parts[2] && parts[3] === 'files') {
       const room = requireRoom(parts[2]);
       const base = ensureRoomDir(room);
@@ -244,7 +250,7 @@ async function route(req, res) {
           .filter((a) => a.path.startsWith(`${UPLOADS_DIR}/`) && fileInfo(base, a.path))
           .map((a) => ({ ...a, size: fileInfo(base, a.path).size }));
         if (!text && !attachments.length) throw httpError(400, '메시지를 입력하세요.');
-        const result = orch.handleUserMessage(room.id, { text: text || '첨부 파일을 확인해 주세요.', attachments });
+        const result = orch.handleUserMessage(room.id, { text: text || '첨부 파일을 확인해 주세요.', attachments, threadId: body.threadId ? Number(body.threadId) : null });
         return sendJson(res, 200, result);
       }
       if (action === 'upload') {

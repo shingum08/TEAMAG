@@ -87,8 +87,8 @@ export function findMentions(text, roomMembers) {
 }
 
 function publicJob(job) {
-  const { controller, chain, ...rest } = job;
-  return { ...rest, chainId: chain.id, activity: rest.activity.slice(-8) };
+  const { controller, chain, done, resultMessage, resultText, opts, ...rest } = job;
+  return { ...rest, chainId: chain.id, threadId: chain.threadId || null, activity: rest.activity.slice(-8) };
 }
 
 function emitJob(job) {
@@ -328,7 +328,7 @@ async function runJob(job) {
     const sess = db.getSession(room.id, member.id);
     const sessionId = useSession ? sess?.session_id : null;
     const lastSeen = sessionId ? sess?.last_seen_id || 0 : 0;
-    const latestId = db.listMessages(room.id, { limit: 1 })[0]?.id || 0;
+    const latestId = db.latestMessageId(room.id);
     const o = job.opts;
     const transcript = o.noTranscript ? '' : transcriptFor(room, member, lastSeen, Boolean(sessionId));
     const prompt = o.noTranscript
@@ -400,7 +400,17 @@ async function runJob(job) {
     for (const f of job.opts.extraFiles || []) if (!files.has(f.path)) files.set(f.path, f);
 
     const tokens = reply.usage.inputTokens + reply.usage.outputTokens;
+    // 이 답에서 다른 팀원을 부르는지 먼저 본다 (부르는 답은 스레드로, 최종 답은 채널로)
+    const targets =
+      room.kind === 'group' && !chain.stopped && !job.opts.noDelegate
+        ? findMentions(reply.text, roomMembers).filter((m) => m.id !== member.id && m.id !== job.delegatorId)
+        : [];
+    let threadId = null;
+    if (room.kind === 'group' && chain.threadId) {
+      if (chain.inThread || job.opts.internal || job.reason === 'delegated' || targets.length) threadId = chain.threadId;
+    }
     const msg = db.addMessage({
+      threadId,
       roomId: room.id,
       authorKind: 'agent',
       authorId: member.id,
@@ -413,7 +423,7 @@ async function runJob(job) {
         tokens,
         apiEquivalentUsd: reply.costUsd,
         reason: job.reason,
-        ...(job.opts.internal || delegatedInGroup(job, room) ? { internal: true } : {}),
+        ...(threadId ? { internal: true } : {}),
         ...(job.opts.phase ? { phase: job.opts.phase } : {}),
       },
     });
@@ -421,6 +431,7 @@ async function runJob(job) {
     // (일하는 동안 다른 팀원이 올린 메시지는 다음 차례에 보이도록)
     if (!job.opts.noSession) db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId });
     broadcast('message', msg);
+    if (threadId) broadcast('thread', db.threadSummary(room.id, threadId));
     job.resultText = reply.text || '';
     job.resultMessage = msg;
     if (room.kind === 'group') applyTaskMarkers(room.id, reply.text);
@@ -432,10 +443,7 @@ async function runJob(job) {
 
     // 답변에서 다른 팀원을 불렀으면 일을 넘긴다.
     if (room.kind === 'group' && !chain.stopped && !job.opts.noDelegate) {
-      const targets = findMentions(reply.text, roomMembers).filter((m) => m.id !== member.id && m.id !== job.delegatorId);
       if (targets.length) {
-        // 팀원에게 일을 넘기는 답은 회의 기록으로 접는다. (최종 보고는 결과가 모인 뒤의 답)
-        if (!msg.meta.internal) broadcast('message-update', db.patchMessageMeta(msg.id, { internal: true }));
         const ids = targets.map((t) => t.id);
         chain.waiters.set(member.id, new Set(ids));
         for (const t of targets) {
@@ -474,14 +482,20 @@ function friendly(msg) {
 }
 
 // ---------- 바깥에서 부르는 함수 ----------
-export function handleUserMessage(roomId, { text, attachments = [] }) {
+export function handleUserMessage(roomId, { text, attachments = [], threadId = null }) {
   const room = db.getRoom(roomId);
   if (!room) throw Object.assign(new Error('방을 찾을 수 없습니다.'), { status: 404 });
   const people = membersById();
   const roomMembers = room.memberIds.map((id) => people[id]).filter(Boolean);
+  if (threadId) {
+    const root = db.getMessage(Number(threadId));
+    if (!root || root.roomId !== roomId || root.threadId) throw Object.assign(new Error('스레드를 찾을 수 없습니다.'), { status: 404 });
+    threadId = root.id;
+  }
 
-  const msg = db.addMessage({ roomId, authorKind: 'user', text, attachments });
+  const msg = db.addMessage({ roomId, authorKind: 'user', text, attachments, threadId });
   broadcast('message', msg);
+  if (threadId) broadcast('thread', db.threadSummary(roomId, threadId));
   const blocked = usageBlocked();
   if (blocked) {
     postSystem(
@@ -506,6 +520,11 @@ export function handleUserMessage(roomId, { text, attachments = [] }) {
     return { message: msg, jobs: [] };
   }
   const chain = newChain(roomId);
+  if (room.kind === 'group') {
+    // 단체방: 이 요청이 스레드가 된다. 팀원끼리의 대화는 스레드에, 최종 답은 채널에.
+    chain.threadId = threadId || msg.id;
+    chain.inThread = Boolean(threadId);
+  }
   const created = targets.map((t) => schedule(chain, t, { reason: 'user', triggerId: msg.id })).filter(Boolean);
   return { message: msg, jobs: created.map(publicJob) };
 }
@@ -521,25 +540,28 @@ export function runTask(roomId, memberId, instruction, opts = {}) {
   const chain = given || newChain(roomId);
   chain.maxRuns = Math.max(chain.maxRuns || 0, chain.runs + 1);
   return new Promise((resolve) => {
-    const triggerId = db.listMessages(roomId, { limit: 1 })[0]?.id || 0;
+    const triggerId = db.latestMessageId(roomId);
     const job = schedule(chain, member, { reason: jobOpts.phase || 'task', triggerId, instruction, opts: { noDelegate: true, ...jobOpts } });
     if (!job) return resolve({ ok: false, status: 'cancelled', text: '' });
     job.done = (j) => resolve({ ok: j.status === 'done', status: j.status, text: j.resultText || '', message: j.resultMessage || null });
   });
 }
 
-export function newTaskChain(roomId) {
-  return newChain(roomId);
+export function newTaskChain(roomId, threadId = null) {
+  const chain = newChain(roomId);
+  chain.threadId = threadId;
+  return chain;
 }
 
 // 팀장에게 정해진 지시로 일을 시작시킨다 (프로젝트 시작, 최종 검수).
-export function startLeaderTask(roomId, { reason, instruction, maxRuns } = {}) {
+export function startLeaderTask(roomId, { reason, instruction, maxRuns, threadId = null } = {}) {
   const room = db.getRoom(roomId);
   const leader = membersById()[LEADER_ID];
   if (!room || !leader || !room.memberIds.includes(LEADER_ID)) return null;
   const chain = newChain(roomId);
+  chain.threadId = threadId;
   if (maxRuns) chain.maxRuns = maxRuns;
-  const triggerId = db.listMessages(roomId, { limit: 1 })[0]?.id || 0;
+  const triggerId = db.latestMessageId(roomId);
   const job = schedule(chain, leader, { reason, triggerId, instruction });
   return job ? publicJob(job) : null;
 }

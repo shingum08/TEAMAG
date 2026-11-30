@@ -58,8 +58,11 @@ function emit(roomId) {
 }
 
 function postAgent(roomId, memberId, text, meta = {}) {
-  const msg = db.addMessage({ roomId, authorKind: 'agent', authorId: memberId, text, meta });
+  // 내부 진행 메시지는 프로젝트 스레드에 단다.
+  const threadId = meta.internal ? db.getProject(roomId)?.threadId || null : null;
+  const msg = db.addMessage({ roomId, authorKind: 'agent', authorId: memberId, text, meta, threadId });
   broadcast('message', msg);
+  if (threadId) broadcast('thread', db.threadSummary(roomId, threadId));
   return msg;
 }
 
@@ -165,9 +168,10 @@ export function startKickoff(roomId, goalText, attachments = [], { skipQuestions
   if (cur && ['running', 'paused'].includes(cur.status)) throw httpError(409, '진행 중인 프로젝트가 있습니다. 먼저 마쳐 주세요.');
 
   db.startProject(roomId, { title: goal.slice(0, 30), goal });
-  const started = db.updateProject(roomId, { attachments, autoApprovePlan: Boolean(autoApprove), skipQuestions: Boolean(skipQuestions) });
   const kmsg = db.addMessage({ roomId, authorKind: 'user', text: `[킥오프] ${goal}`, attachments });
   broadcast('message', kmsg);
+  // 킥오프 메시지가 이 프로젝트의 스레드가 된다 (회의·작성·피드백 대화가 여기에 달린다)
+  const started = db.updateProject(roomId, { attachments, autoApprovePlan: Boolean(autoApprove), skipQuestions: Boolean(skipQuestions), threadId: kmsg.id });
   emit(roomId);
   if (skipQuestions) {
     // 질문 없이 팀장 판단으로 바로 계획을 세운다.
@@ -451,6 +455,7 @@ export function requestFinalReview(roomId) {
   emit(roomId);
   startLeaderTask(roomId, {
     reason: 'final_review',
+    threadId: next.threadId || null,
     maxRuns: Math.min(20, (next.tasks || []).length + 4),
     instruction: `[최종 검수]
 사용자가 최종 검수를 요청했다. 이번 프로젝트의 검수는 이번 한 번뿐이다.
@@ -614,7 +619,7 @@ async function stageMeeting(roomId, ctl) {
   const room = db.getRoom(roomId);
   const roomMembers = room.memberIds.map((id) => all[id]).filter(Boolean);
   const owners = [...new Set((p.tasks || []).map((t) => t.owner))].filter((id) => id !== LEADER_ID && all[id]);
-  const chain = newTaskChain(roomId);
+  const chain = newTaskChain(roomId, db.getProject(roomId)?.threadId || null);
   const ctx = contextBlock(p);
   postAgent(
     roomId,
@@ -703,7 +708,7 @@ ${t.kind === 'file' ? `- 별도 결과물 파일(디자인 시안·코드 등)�
 
 async function stageWork(roomId, ctl) {
   const all = people();
-  const chain = newTaskChain(roomId);
+  const chain = newTaskChain(roomId, db.getProject(roomId)?.threadId || null);
   for (;;) {
     const p = db.getProject(roomId);
     const pending = (p.tasks || []).filter((t) => t.status !== 'done');
@@ -774,7 +779,7 @@ async function stageFeedback(roomId, ctl) {
     emit(roomId);
     return true;
   }
-  const chain = newTaskChain(roomId);
+  const chain = newTaskChain(roomId, db.getProject(roomId)?.threadId || null);
   postAgent(roomId, LEADER_ID, '섹션 초안이 모두 나왔습니다. 서로의 섹션을 보고 꼭 고쳐야 할 것만 짚어 주세요. (한 번만 합니다)', { internal: true, phase: 'feedback' });
   const reviews = await Promise.all(
     owners.map((id) => {
@@ -830,7 +835,7 @@ async function stageCompile(roomId, ctl) {
   const base = ensureRoomDir(room);
   const sections = (p.tasks || []).map((t) => ({ t, text: readRoomFile(roomId, sectionPath(t)) })).filter((x) => x.text);
   const heads = sections.map((x) => `### ${x.t.id} ${x.t.title} (담당 ${all[x.t.owner]?.name})\n${x.text.slice(0, 1500)}${x.text.length > 1500 ? '\n…' : ''}`).join('\n\n');
-  const chain = newTaskChain(roomId);
+  const chain = newTaskChain(roomId, db.getProject(roomId)?.threadId || null);
   const r = await runTask(
     roomId,
     LEADER_ID,
@@ -878,7 +883,7 @@ async function stageCompile(roomId, ctl) {
     authorId: LEADER_ID,
     text: `${report}\n\n최종 보고서 1개로 정리했습니다. **HTML**은 브라우저에서 바로 읽고 인쇄(PDF 저장)할 수 있고, **MD**는 앱 안에서 바로 열립니다. 고칠 점은 이 방에 말씀해 주세요.`,
     files,
-    meta: { project: 'final', phase: 'final', model: r.message?.meta?.model },
+    meta: { project: 'final', phase: 'final', model: r.message?.meta?.model, threadRoot: p.threadId || null },
   });
   broadcast('message', msg);
   db.updateProject(roomId, { status: 'reviewed', stage: 'done', finalReport: { md: mdRel, html: htmlRel }, fileTasks: fileOutputs.map((t) => t.id) });

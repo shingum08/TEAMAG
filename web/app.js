@@ -17,7 +17,8 @@
     approvals: [],
     projects: {}, // roomId → 프로젝트 (킥오프·계획·작업 보드·모델 배정)
     kickDraft: {}, // roomId → { 질문 id: 답변 }
-    openLogs: new Set(), // 펼쳐 둔 팀 회의 기록
+    openLogs: new Set(), // 펼쳐 둔 팀 회의 기록 (이전 버전 메시지)
+    thread: null, // 열린 스레드 { roomId, rootId, root, replies, loading }
     modelDraft: {}, // roomId → { 팀원 id: 모델 }
     status: null,
     attach: {}, // roomId → [{name, path, size, uploading}]
@@ -274,8 +275,22 @@
       }
       renderRoomList();
     });
+    es.addEventListener('thread', (e) => {
+      const t = JSON.parse(e.data);
+      const list = state.messages[t.roomId];
+      const root = list && list.find((m) => m.id === t.rootId);
+      if (root) {
+        root.thread = { count: t.count, lastAt: t.lastAt, authors: t.authors };
+        if (t.roomId === state.currentRoomId && state.tab === 'chat') renderMessages('keep');
+      }
+    });
     es.addEventListener('message-update', (e) => {
       const msg = JSON.parse(e.data);
+      if (msg.threadId && state.thread?.replies) {
+        const k = state.thread.replies.findIndex((m) => m.id === msg.id);
+        if (k >= 0) { state.thread.replies[k] = msg; renderThread('keep'); }
+        return;
+      }
       const list = state.messages[msg.roomId];
       const i = list ? list.findIndex((m) => m.id === msg.id) : -1;
       if (i >= 0) {
@@ -296,6 +311,18 @@
   }
 
   function onMessage(msg) {
+    if (msg.threadId) {
+      // 스레드 답글: 채널에는 넣지 않고, 열려 있는 스레드 창에만 붙인다.
+      const t = state.thread;
+      if (t && t.roomId === msg.roomId && t.rootId === msg.threadId && t.replies && !t.replies.some((m) => m.id === msg.id)) {
+        t.replies.push(msg);
+        renderThread('stick');
+      }
+      const r = room(msg.roomId);
+      if (r) r.lastMessage = msg;
+      renderRoomList();
+      return;
+    }
     const list = state.messages[msg.roomId];
     if (list && !list.some((m) => m.id === msg.id)) list.push(msg);
     const r = room(msg.roomId);
@@ -328,6 +355,7 @@
     if (job.roomId === state.currentRoomId) {
       renderApprovalsAndWorking();
       renderHeader();
+      if (state.thread && job.threadId === state.thread.rootId) renderThreadWorking();
     }
   }
 
@@ -448,6 +476,7 @@
       <div id="projectSlot" class="${state.tab === 'chat' ? '' : 'hidden'}"></div>
       <div id="approvalSlot" class="${state.tab === 'chat' ? '' : 'hidden'}"></div>
       <div class="working ${state.tab === 'chat' ? '' : 'hidden'}" id="working"></div>
+      <aside class="thread-panel hidden" id="threadPanel" aria-label="스레드"></aside>
       <div class="composer ${state.tab === 'chat' ? '' : 'hidden'}" id="composer">
         <div class="mention-pop hidden" id="mentionPop"></div>
         <div class="composer-box">
@@ -466,6 +495,8 @@
       </div>`;
     renderHeader();
     renderBanner();
+    if (state.thread && state.thread.roomId !== r.id) state.thread = null;
+    renderThread('bottom');
     if (state.tab === 'chat') {
       renderMessages(scroll);
       renderProjectSlot();
@@ -532,6 +563,8 @@
     </a>`;
   }
 
+  // 팀장 정리 답의 내부 구분 표시를 읽기 좋게
+  const cleanText = (t) => String(t || '').replace(/<<<요약>>>/g, '**보고서 요약**').replace(/<<<보고>>>/g, '**최종 보고**');
   function messageHtml(m, prev) {
     const sameAuthor = prev && prev.authorKind === m.authorKind && prev.authorId === m.authorId && prev.authorKind !== 'system' &&
       new Date(m.createdAt) - new Date(prev.createdAt) < 5 * 60 * 1000;
@@ -547,9 +580,10 @@
       ? `<div class="files">${files.map((f) => fileCardHtml(m.roomId, f)).join('')}</div>${files.filter((f) => isImage(f.path)).slice(0, 3).map((f) => `<img class="thumb" src="${fileUrl(m.roomId, f.path)}" alt="${esc(baseName(f.path))}" loading="lazy">`).join('')}`
       : '';
     if (m.authorKind === 'user') {
-      return `${dayLine}<div class="msg me ${sameAuthor && !dayLine ? 'cont' : 'first'}"><div class="body">
-        ${m.text ? `<div class="bubble md">${md(m.text)}</div>` : ''}${filesHtml}
-        <div class="meta">${esc(timeText(m.createdAt))}</div></div></div>`;
+      const cont = sameAuthor && !dayLine;
+      return `${dayLine}<div class="msg mine ${cont ? 'cont' : 'first'}">${avatarHtml(ME)}<div class="body">
+        ${cont ? '' : `<div class="who"><b>나</b><time>${esc(timeText(m.createdAt))}</time></div>`}
+        ${m.text ? `<div class="bubble md">${md(m.text)}</div>` : ''}${filesHtml}${threadChipHtml(m)}</div></div>`;
     }
     const who = state.byId[m.authorId] || { name: m.authorId, color: '#64748B' };
     const meta = m.meta || {};
@@ -561,8 +595,26 @@
     const cont = sameAuthor && !dayLine;
     return `${dayLine}<div class="msg ${cont ? 'cont' : 'first'}">${avatarHtml(who)}<div class="body">
       ${cont ? '' : `<div class="who"><b>${esc(who.name)}</b><span class="ai-badge">AI</span><time>${esc(timeText(m.createdAt))}</time></div>`}
-      <div class="bubble md">${md(m.text)}</div>${filesHtml}
+      <div class="bubble md">${md(cleanText(m.text))}</div>${filesHtml}
+      ${threadChipHtml(m)}
       <div class="meta">${esc(metaBits.join(' · '))}${feedbackHtml(m)}</div></div></div>`;
+  }
+
+  const ME = { name: '나', color: '#334155' };
+  // 채널 메시지 아래 "답글 N개" (GenTeam처럼 팀 대화는 스레드에)
+  function threadChipHtml(m) {
+    if (m.threadId) return '';
+    const t = m.thread;
+    const working = Object.values(state.jobs).some((j) => j.threadId === m.id && ['queued', 'running'].includes(j.status));
+    if (t?.count || working) {
+      const authors = (t?.authors || []).filter((a) => a && a !== 'null').slice(0, 5);
+      return `<button class="thread-chip ${state.thread?.rootId === m.id ? 'on' : ''}" data-thread="${m.id}" type="button">
+        <span class="tc-stack">${authors.map((a) => avatarHtml(state.byId[a] || ME, 'xs')).join('')}</span>
+        <b>답글 ${t?.count || 0}개</b>${working ? '<span class="dots"><i></i><i></i><i></i></span><span class="muted">팀이 작업 중</span>' : t?.lastAt ? `<span class="muted">마지막 답글 ${esc(timeText(t.lastAt))}</span>` : ''}
+      </button>`;
+    }
+    if (m.meta?.threadRoot) return `<button class="thread-chip" data-thread="${m.meta.threadRoot}" type="button"><b>팀 대화 보기</b><span class="muted">회의·작성·피드백 과정</span></button>`;
+    return '';
   }
 
   const THUMB = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4v-9zM7 11l4-7c1.5 0 2.5 1 2.2 2.6L12.6 10H18a2 2 0 0 1 2 2.3l-1.2 6A2 2 0 0 1 16.8 20H7"/></svg>';
@@ -638,8 +690,8 @@
       const m = state.byId[j.memberId];
       const last = j.activity[j.activity.length - 1]?.text;
       const label = j.status === 'queued' ? '차례를 기다리는 중' : j.waitingApproval ? '승인을 기다리는 중' : last || (j.reason === 'resume' ? '팀원 결과를 정리하는 중' : '생각하는 중');
-      return `<div class="work-row">${avatarHtml(m, 'sm')}<b>${esc(m?.name || j.memberName)}</b>
-        <span class="dots"><i></i><i></i><i></i></span><span class="act">${esc(label)}</span></div>`;
+      return `<div class="work-row">${avatarHtml(m, 'xs')}<span class="act"><b>${esc(m?.name || j.memberName)}</b>이(가) ${esc(label)}${j.threadId ? ' <span class="muted">· 스레드</span>' : ''}</span>
+        <span class="dots"><i></i><i></i><i></i></span></div>`;
     }).join('');
     const box = $('messages');
     if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
@@ -892,6 +944,83 @@
       }
     };
     setTimeout(() => $('kickGoal')?.focus(), 30);
+  }
+
+  // ---------- 스레드 창 ----------
+  async function openThread(rootId) {
+    const r = room();
+    if (state.thread?.rootId === rootId) { closeThread(); return; }
+    state.thread = { roomId: r.id, rootId, loading: true };
+    renderThread('bottom');
+    renderMessages('keep');
+    try {
+      const data = await api(`/api/rooms/${encodeURIComponent(r.id)}/threads/${rootId}`);
+      if (state.thread?.rootId !== rootId) return;
+      Object.assign(state.thread, { root: data.root, replies: data.replies, loading: false });
+      renderThread('bottom');
+    } catch (err) {
+      toast(err.message);
+      closeThread();
+    }
+  }
+  function closeThread() {
+    state.thread = null;
+    renderThread();
+    renderMessages('keep');
+  }
+  function renderThread(scroll) {
+    const panel = $('threadPanel');
+    const main = $('main');
+    if (!panel) return;
+    const t = state.thread;
+    main?.classList.toggle('thread-open', Boolean(t) && state.tab === 'chat');
+    if (!t || state.tab !== 'chat') { panel.classList.add('hidden'); panel.innerHTML = ''; return; }
+    panel.classList.remove('hidden');
+    const head = $('roomHead');
+    if (head && window.innerWidth > 860) panel.style.top = `${head.offsetHeight}px`;
+    const keepInput = $('tpInput')?.value || '';
+    const body = t.loading
+      ? '<div class="empty-state">불러오는 중…</div>'
+      : `${messageHtml(t.root, null)}
+         <div class="tp-divider"><span>답글 ${t.replies.length}개</span></div>
+         ${t.replies.map((m, i) => messageHtml(m, t.replies[i - 1] || { authorKind: '-', createdAt: m.createdAt })).join('')}
+         <div class="working" id="tpWorking"></div>`;
+    const prevBody = $('tpBody');
+    const near = prevBody ? prevBody.scrollHeight - prevBody.scrollTop - prevBody.clientHeight < 140 : true;
+    panel.innerHTML = `<div class="tp-head"><div><b>스레드</b><div class="muted small"># ${esc(room()?.name || '')}</div></div>
+        <button class="icon-btn" data-close-thread type="button" aria-label="스레드 닫기">✕</button></div>
+      <div class="tp-body" id="tpBody">${body}</div>
+      <div class="tp-composer"><textarea id="tpInput" rows="1" placeholder="답장… (@로 팀원 호출)">${esc(keepInput)}</textarea>
+        <button class="btn primary small" id="tpSend" type="button">보내기</button></div>`;
+    renderThreadWorking();
+    const box = $('tpBody');
+    if (box && (scroll === 'bottom' || (scroll === 'stick' && near))) box.scrollTop = box.scrollHeight;
+    else if (box && prevBody) box.scrollTop = prevBody.scrollTop;
+    const input = $('tpInput');
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendThread(); }
+    };
+    $('tpSend').onclick = sendThread;
+  }
+  function renderThreadWorking() {
+    const box = $('tpWorking');
+    if (!box || !state.thread) return;
+    const jobs = Object.values(state.jobs).filter((j) => j.threadId === state.thread.rootId && ['queued', 'running'].includes(j.status));
+    box.innerHTML = jobs.map((j) => {
+      const m = state.byId[j.memberId];
+      const last = j.activity[j.activity.length - 1]?.text;
+      const label = j.status === 'queued' ? '차례를 기다리는 중' : j.waitingApproval ? '승인을 기다리는 중' : last || '생각하는 중';
+      return `<div class="work-row">${avatarHtml(m, 'xs')}<span><b>${esc(m?.name || j.memberName)}</b>이(가) ${esc(label)}</span><span class="dots"><i></i><i></i><i></i></span></div>`;
+    }).join('');
+  }
+  async function sendThread() {
+    const input = $('tpInput');
+    const text = input?.value.trim();
+    if (!text || !state.thread) return;
+    input.value = '';
+    try {
+      await post(`/api/rooms/${encodeURIComponent(state.thread.roomId)}/messages`, { text, threadId: state.thread.rootId });
+    } catch (err) { toast(err.message); input.value = text; }
   }
 
   async function openMdViewer(roomId, rel) {
@@ -1211,6 +1340,9 @@
       return;
     }
     if (t.closest('[data-kickoff]')) return openKickoffModal();
+    const thr = t.closest('[data-thread]');
+    if (thr) return openThread(Number(thr.dataset.thread));
+    if (t.closest('[data-close-thread]')) return closeThread();
     const mdLink = t.closest('[data-md-view]');
     if (mdLink && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
@@ -1294,7 +1426,7 @@
     }
     const fb = t.closest('[data-fb]');
     if (fb) {
-      const msg = (state.messages[state.currentRoomId] || []).find((m) => String(m.id) === fb.dataset.fb);
+      const msg = [...(state.messages[state.currentRoomId] || []), ...(state.thread?.replies || [])].find((m) => String(m.id) === fb.dataset.fb);
       const val = Number(fb.dataset.val);
       const cur = msg?.meta?.feedback?.value || 0;
       let note = '';
