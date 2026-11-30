@@ -1,4 +1,5 @@
-// Team AG 로컬 서버 (1단계: 메신저)
+// Team AG 로컬 서버 (2단계: 팀으로 일하기)
+// - 킥오프 회의 → 브리프·작업 보드·팀원별 모델 배정 → 사용자 승인 → 진행 → 최종 검수
 // - 단체방·1:1방, 대화 저장, @멘션 협업, 방별 프로젝트 폴더
 // - 웹 검색·웹 페이지 읽기, 파일 첨부, 결과물 미리보기, 명령 실행 승인
 // - 실시간 화면 갱신(SSE), 사용량 표시
@@ -13,12 +14,14 @@ import { summarizeUsage } from './usage.mjs';
 import { listApprovals, decideApproval, onApprovalsChange } from './approvals.mjs';
 import * as db from './db.mjs';
 import * as orch from './orchestrator.mjs';
+import * as projects from './projects.mjs';
 import { addClient, broadcast } from './events.mjs';
 import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
 
 const settings = loadSettings();
 setConcurrency(settings.proMode?.maxConcurrentMembers ?? 2);
 orch.configure(settings.chat || {});
+projects.configureProjects({ plan: settings.plan, models: settings.models || {}, chat: settings.chat || {} });
 ensureFolders();
 db.ensureDefaultRooms(loadPersonas());
 
@@ -74,7 +77,8 @@ function isTrustedPost(req) {
 
 function statusPayload() {
   return {
-    stage: '1',
+    stage: '2',
+    models: projects.allowedModels(),
     plan: settings.plan,
     concurrency: concurrencyState(),
     usingApiKey: usingApiKey(),
@@ -177,6 +181,7 @@ async function route(req, res) {
         rooms: db.listRooms(),
         jobs: orch.activeJobs(),
         approvals: listApprovals(),
+        projects: db.listProjects(),
         status: statusPayload(),
       });
     }
@@ -250,7 +255,20 @@ async function route(req, res) {
         return sendJson(res, 200, { ok: true });
       }
       if (action === 'stop') {
-        return sendJson(res, 200, { stopped: orch.stopRoom(room.id) });
+        const cancelled = projects.cancelGeneration(room.id);
+        return sendJson(res, 200, { stopped: orch.stopRoom(room.id) + (cancelled ? 1 : 0) });
+      }
+      if (action === 'project') {
+        const body = await readJson(req);
+        const step = parts[4];
+        if (step === 'kickoff') return sendJson(res, 200, { project: projects.startKickoff(room.id, body.goal) });
+        if (step === 'answers') return sendJson(res, 200, { project: projects.submitAnswers(room.id, body.answers || {}) });
+        if (step === 'replan') return sendJson(res, 200, { project: projects.replan(room.id, body.feedback) });
+        if (step === 'approve') return sendJson(res, 200, { project: projects.approvePlan(room.id, body.models || {}) });
+        if (step === 'review') return sendJson(res, 200, { project: projects.requestFinalReview(room.id) });
+        if (step === 'finish') return sendJson(res, 200, { project: projects.finishProject(room.id) });
+        if (step === 'task') return sendJson(res, 200, { project: projects.setTaskStatus(room.id, String(body.id || ''), String(body.status || '')) });
+        throw httpError(404, '없는 프로젝트 동작입니다.');
       }
       if (action === 'reset-member') {
         const body = await readJson(req);
@@ -276,6 +294,18 @@ async function route(req, res) {
         broadcast('rooms', db.listRooms());
         return sendJson(res, 200, { ok: true });
       }
+    }
+
+    const feedbackMatch = pathname.match(/^\/api\/messages\/(\d+)\/feedback$/);
+    if (feedbackMatch) {
+      const body = await readJson(req);
+      const msg = db.getMessage(Number(feedbackMatch[1]));
+      if (!msg || msg.authorKind !== 'agent') throw httpError(404, '평가할 수 없는 메시지입니다.');
+      const value = [1, -1].includes(body.value) ? body.value : 0;
+      const feedback = value ? { value, note: String(body.note || '').slice(0, 500), at: new Date().toISOString() } : null;
+      const updated = db.patchMessageMeta(msg.id, { feedback });
+      broadcast('message-update', updated);
+      return sendJson(res, 200, { message: updated });
     }
 
     const approvalMatch = pathname.match(/^\/api\/approvals\/([\w-]+)$/);
@@ -332,7 +362,7 @@ server.on('error', async (err) => {
 // 지금은 내 PC에서만 접속한다. 휴대폰 접속은 3단계에서 Tailscale로 연다.
 server.listen(port, '127.0.0.1', () => {
   console.log('');
-  console.log('  Team AG가 켜졌습니다 (1단계 메신저)');
+  console.log('  Team AG가 켜졌습니다 (2단계: 팀으로 일하기)');
   console.log(`  주소: ${appUrl}`);
   console.log(`  팀원: ${loadPersonas().length}명 · 방: ${db.listRooms().length}개`);
   console.log(`  작업 폴더: ${PATHS.workspace}`);

@@ -10,6 +10,7 @@ import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
+import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
 import path from 'node:path';
 
 let settings = { maxAgentRunsPerRequest: 10, contextChars: 16000, contextMessages: 30 };
@@ -134,13 +135,17 @@ function roomNote(room, member, roomMembers) {
       lines.push(
         '- 너는 팀장이다. 요청이 여러 전문 분야에 걸치면 먼저 2~4줄로 계획을 밝히고, 필요한 팀원만 골라 @멘션으로 나눠 맡긴다.',
         '- 팀원 결과가 돌아오면 핵심만 정리해 사용자에게 보고하고, 사용자가 정해야 할 것이 있으면 질문 하나로 끝낸다.',
+        '- 여러 파트가 필요한 큰 일인데 프로젝트가 진행 중이 아니면, 사용자에게 방 위쪽의 "킥오프" 버튼으로 프로젝트를 시작하자고 제안할 수 있다.',
       );
     }
+    const pnote = projectNote(room.id, member.id);
+    if (pnote) lines.push('', pnote);
   }
   return lines.join('\n');
 }
 
 function instructionFor(job, people) {
+  if (job.instruction) return job.instruction;
   if (job.reason === 'delegated') {
     const from = people[job.delegatorId]?.name || job.delegatorId;
     return `[너에게 온 일]\n${from}이(가) 위 대화의 #${job.triggerId} 메시지에서 너에게 일을 맡겼다. 네가 맡은 부분만 처리하고 결과를 답하라. 결과는 자동으로 ${from}에게 전달된다.`;
@@ -190,12 +195,13 @@ function newChain(roomId) {
 
 function schedule(chain, member, ctx) {
   if (chain.stopped) return null;
-  if (chain.runs >= settings.maxAgentRunsPerRequest) {
+  const cap = chain.maxRuns || settings.maxAgentRunsPerRequest;
+  if (chain.runs >= cap) {
     if (!chain.limitNotified) {
       chain.limitNotified = true;
       postSystem(
         chain.roomId,
-        `이번 요청에서 팀원 호출 한도(${settings.maxAgentRunsPerRequest}회)에 도달해 멈췄습니다. 계속하려면 이어서 요청해 주세요.`,
+        `이번 요청에서 팀원 호출 한도(${cap}회)에 도달해 멈췄습니다. 계속하려면 이어서 요청해 주세요.`,
       );
     }
     return null;
@@ -211,6 +217,7 @@ function schedule(chain, member, ctx) {
     triggerId: ctx.triggerId,
     delegatorId: ctx.delegatorId || null,
     waitedFor: ctx.waitedFor || [],
+    instruction: ctx.instruction || null,
     activity: [],
     waitingApproval: false,
     createdAt: new Date().toISOString(),
@@ -258,6 +265,7 @@ async function runJob(job) {
   if (chain.stopped || job.controller.signal.aborted || !room || !member) {
     job.status = 'cancelled';
     emitJob(job);
+    if (job.reason === 'final_review' && room) onFinalReviewFailed(room.id);
     return;
   }
 
@@ -276,7 +284,7 @@ async function runJob(job) {
     const reply = await ask({
       systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers) }),
       message: prompt,
-      model: member.model,
+      model: projectModelFor(room.id, member.id) || member.model,
       tools: toolsFor(member.capabilities),
       canUseTool: makeCanUseTool(member, job, base),
       onStart: () => {
@@ -353,6 +361,8 @@ async function runJob(job) {
     // (일하는 동안 다른 팀원이 올린 메시지는 다음 차례에 보이도록)
     db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId });
     broadcast('message', msg);
+    if (room.kind === 'group') applyTaskMarkers(room.id, reply.text);
+    if (job.reason === 'final_review') onFinalReviewDone(room.id);
     job.status = 'done';
     job.resultMessageId = msg.id;
     job.finishedAt = new Date().toISOString();
@@ -378,6 +388,7 @@ async function runJob(job) {
     job.error = String(err.message || err);
     job.finishedAt = new Date().toISOString();
     emitJob(job);
+    if (job.reason === 'final_review') onFinalReviewFailed(room.id);
     if (!stopped) {
       postSystem(room.id, `${member.name}: 작업 중 문제가 생겼습니다. ${friendly(job.error)}`, { memberId: member.id, error: true });
     }
@@ -419,6 +430,18 @@ export function handleUserMessage(roomId, { text, attachments = [] }) {
   const chain = newChain(roomId);
   const created = targets.map((t) => schedule(chain, t, { reason: 'user', triggerId: msg.id })).filter(Boolean);
   return { message: msg, jobs: created.map(publicJob) };
+}
+
+// 팀장에게 정해진 지시로 일을 시작시킨다 (프로젝트 시작, 최종 검수).
+export function startLeaderTask(roomId, { reason, instruction, maxRuns } = {}) {
+  const room = db.getRoom(roomId);
+  const leader = membersById()[LEADER_ID];
+  if (!room || !leader || !room.memberIds.includes(LEADER_ID)) return null;
+  const chain = newChain(roomId);
+  if (maxRuns) chain.maxRuns = maxRuns;
+  const triggerId = db.listMessages(roomId, { limit: 1 })[0]?.id || 0;
+  const job = schedule(chain, leader, { reason, triggerId, instruction });
+  return job ? publicJob(job) : null;
 }
 
 export function stopRoom(roomId) {

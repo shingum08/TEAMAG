@@ -1,4 +1,4 @@
-// Team AG 화면 (1단계 메신저)
+// Team AG 화면 (2단계: 팀으로 일하기)
 (() => {
   const $ = (id) => document.getElementById(id);
   const HDR = { 'X-TeamAG': '1' };
@@ -10,11 +10,14 @@
     rooms: [],
     currentRoomId: null,
     view: 'chat', // 'chat' | 'team'
-    tab: 'chat', // 방 안의 탭: 'chat' | 'files'
+    tab: 'chat', // 방 안의 탭: 'chat' | 'files' | 'project'
     messages: {}, // roomId → [message]
     hasMore: {}, // roomId → 이전 메시지가 더 있는지
     jobs: {}, // jobId → job
     approvals: [],
+    projects: {}, // roomId → 프로젝트 (킥오프·계획·작업 보드·모델 배정)
+    kickDraft: {}, // roomId → { 질문 id: 답변 }
+    modelDraft: {}, // roomId → { 팀원 id: 모델 }
     status: null,
     attach: {}, // roomId → [{name, path, size, uploading}]
     drafts: {}, // roomId → 입력 중인 글
@@ -22,16 +25,23 @@
     connected: true,
   };
 
-  const MODEL_LABEL = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
+  const MODEL_LABEL = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable' };
+  const PROJECT_STATUS = {
+    asking: '킥오프 질문 준비 중', answering: '킥오프 답변 대기', planning: '계획 세우는 중', approval: '승인 대기',
+    running: '진행 중', reviewing: '최종 검수 중', reviewed: '검수 완료', done: '완료', cancelled: '취소됨',
+  };
+  const TASK_STATUS = { todo: '할 일', doing: '진행 중', done: '완료' };
   const CAP_LABEL = { web: '웹', files: '파일', code: '명령(승인)' };
 
   // ---------- 공통 도우미 ----------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const modelKey = (m) => {
     const s = String(m || '').toLowerCase();
-    return s.includes('opus') ? 'opus' : s.includes('haiku') ? 'haiku' : 'sonnet';
+    return s.includes('opus') ? 'opus' : s.includes('haiku') ? 'haiku' : s.includes('fable') ? 'fable' : 'sonnet';
   };
   const room = (id = state.currentRoomId) => state.rooms.find((r) => r.id === id) || null;
+  const proj = (id = state.currentRoomId) => state.projects[id] || null;
+  const projectActive = (p) => Boolean(p && !['done', 'cancelled', 'none'].includes(p.status));
   const roomMembers = (r) => (r ? r.memberIds.map((id) => state.byId[id]).filter(Boolean) : []);
   const sizeText = (n) => (n < 1024 ? `${n}B` : n < 1048576 ? `${(n / 1024).toFixed(1)}KB` : `${(n / 1048576).toFixed(1)}MB`);
   const fileUrl = (roomId, p, download) =>
@@ -171,6 +181,7 @@
     state.byId = Object.fromEntries(data.members.map((m) => [m.id, m]));
     state.rooms = data.rooms;
     state.approvals = data.approvals;
+    state.projects = Object.fromEntries((data.projects || []).map((p) => [p.roomId, p]));
     state.status = data.status;
     state.jobs = Object.fromEntries(data.jobs.map((j) => [j.id, j]));
     buildMentionRe();
@@ -247,6 +258,26 @@
       renderApprovalsAndWorking();
       renderBanner();
       renderRoomList();
+    });
+    es.addEventListener('project', (e) => {
+      const p = JSON.parse(e.data);
+      if (p.status === 'none') delete state.projects[p.roomId];
+      else state.projects[p.roomId] = p;
+      if (p.roomId === state.currentRoomId && state.view === 'chat') {
+        renderHeader();
+        if (state.tab === 'chat') renderProjectSlot();
+        if (state.tab === 'project') renderProjectView();
+      }
+      renderRoomList();
+    });
+    es.addEventListener('message-update', (e) => {
+      const msg = JSON.parse(e.data);
+      const list = state.messages[msg.roomId];
+      const i = list ? list.findIndex((m) => m.id === msg.id) : -1;
+      if (i >= 0) {
+        list[i] = msg;
+        if (msg.roomId === state.currentRoomId && state.tab === 'chat') renderMessages('keep');
+      }
     });
     es.addEventListener('rooms', (e) => {
       const fresh = JSON.parse(e.data);
@@ -403,6 +434,8 @@
       <div id="bannerSlot"></div>
       <div class="messages ${state.tab === 'chat' ? '' : 'hidden'}" id="messages"></div>
       <div class="files-view ${state.tab === 'files' ? '' : 'hidden'}" id="filesView"></div>
+      <div class="project-view ${state.tab === 'project' ? '' : 'hidden'}" id="projectView"></div>
+      <div id="projectSlot" class="${state.tab === 'chat' ? '' : 'hidden'}"></div>
       <div id="approvalSlot" class="${state.tab === 'chat' ? '' : 'hidden'}"></div>
       <div class="working ${state.tab === 'chat' ? '' : 'hidden'}" id="working"></div>
       <div class="composer ${state.tab === 'chat' ? '' : 'hidden'}" id="composer">
@@ -425,10 +458,12 @@
     renderBanner();
     if (state.tab === 'chat') {
       renderMessages(scroll);
+      renderProjectSlot();
       renderApprovalsAndWorking();
       renderAttachments();
       bindComposer();
-    } else renderFiles();
+    } else if (state.tab === 'project') renderProjectView();
+    else renderFiles();
   }
 
   function memberCardHtml(m) {
@@ -447,6 +482,7 @@
     if (!head || !r) return;
     const members = roomMembers(r);
     const running = activeJobsIn(r.id).length;
+    const p = proj(r.id);
     const sub = r.kind === 'group' ? `팀원 ${members.length}명` : esc(members[0]?.role || '');
     head.innerHTML = `
       <button class="icon-btn back-btn" data-back type="button" aria-label="목록으로">‹</button>
@@ -456,9 +492,11 @@
       <div class="tabs">
         <button class="tab ${state.tab === 'chat' ? 'active' : ''}" data-tab="chat" type="button">채팅</button>
         <button class="tab ${state.tab === 'files' ? 'active' : ''}" data-tab="files" type="button">파일</button>
+        ${r.kind === 'group' ? `<button class="tab ${state.tab === 'project' ? 'active' : ''}" data-tab="project" type="button">프로젝트${projectActive(p) ? '<span class="tab-dot"></span>' : ''}</button>` : ''}
       </div>
       <div class="head-actions">
-        ${running ? `<button class="btn stop" data-stop type="button">작업 중단 (${running})</button>` : ''}
+        ${running || ['asking', 'planning'].includes(p?.status) ? `<button class="btn stop" data-stop type="button">작업 중단${running ? ` (${running})` : ''}</button>` : ''}
+        ${r.kind === 'group' && !projectActive(p) ? '<button class="btn primary" data-kickoff type="button" title="각 파트가 질문하고, 팀장이 계획과 모델 배정을 짠 뒤 승인받고 시작합니다">킥오프</button>' : ''}
         ${r.kind === 'group' ? '<button class="btn" data-manage type="button">방 설정</button>' : '<button class="btn" data-reset type="button" title="이 팀원이 이전 대화를 잊고 새로 시작합니다">새 대화</button>'}
       </div>`;
   }
@@ -513,7 +551,17 @@
     return `${dayLine}<div class="msg ${cont ? 'cont' : 'first'}">${avatarHtml(who)}<div class="body">
       ${cont ? '' : `<div class="who"><b>${esc(who.name)}</b><span class="ai-badge">AI</span><time>${esc(timeText(m.createdAt))}</time></div>`}
       <div class="bubble md">${md(m.text)}</div>${filesHtml}
-      ${metaBits.length ? `<div class="meta">${esc(metaBits.join(' · '))}</div>` : ''}</div></div>`;
+      <div class="meta">${esc(metaBits.join(' · '))}${feedbackHtml(m)}</div></div></div>`;
+  }
+
+  const THUMB = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4v-9zM7 11l4-7c1.5 0 2.5 1 2.2 2.6L12.6 10H18a2 2 0 0 1 2 2.3l-1.2 6A2 2 0 0 1 16.8 20H7"/></svg>';
+  function feedbackHtml(m) {
+    const v = m.meta?.feedback?.value || 0;
+    const note = m.meta?.feedback?.note;
+    return `<span class="fb ${v ? 'set' : ''}">
+      <button type="button" class="${v === 1 ? 'on' : ''}" data-fb="${m.id}" data-val="1" title="좋아요 (팀원 취향 학습에 쓰입니다)" aria-label="좋아요">${THUMB}</button>
+      <button type="button" class="down ${v === -1 ? 'on' : ''}" data-fb="${m.id}" data-val="-1" title="${note ? `아쉬운 점: ${esc(note)}` : '아쉬워요 (이유를 남길 수 있습니다)'}" aria-label="아쉬워요">${THUMB}</button>
+    </span>`;
   }
 
   function renderMessages(scroll) {
@@ -584,6 +632,191 @@
       view.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
     }
   }
+
+
+  // ---------- 프로젝트 (킥오프 → 계획·모델 승인 → 진행 → 최종 검수) ----------
+  const dotsMeter = (n) => `<span class="meter5" title="${n}/5">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>`;
+  const memberOf = (id) => state.byId[id] || { id, name: id, role: '', color: '#64748B' };
+
+  function renderProjectSlot() {
+    const slot = $('projectSlot');
+    if (!slot) return;
+    const r = room();
+    const p = proj();
+    if (!r || r.kind !== 'group' || !projectActive(p)) { slot.innerHTML = ''; slot.dataset.key = ''; return; }
+    const key = `${p.roomId}:${p.status}:${p.updatedAt}`;
+    if (slot.dataset.key === key && p.status === 'answering') return; // 입력 중인 답을 지우지 않는다
+    slot.dataset.key = key;
+    if (p.status === 'asking' || p.status === 'planning') {
+      slot.innerHTML = `<div class="pcard thinking">${avatarHtml(memberOf('leader'), 'sm')}<b>팀장</b><span class="dots"><i></i><i></i><i></i></span>
+        <span>${p.status === 'asking' ? '각 파트가 물어볼 킥오프 질문을 모으는 중' : '브리프, 작업 보드, 팀원별 모델 배정을 짜는 중'}</span></div>`;
+    } else if (p.status === 'answering') slot.innerHTML = kickoffFormHtml(p);
+    else if (p.status === 'approval') slot.innerHTML = planCardHtml(p);
+    else slot.innerHTML = progressBarHtml(p);
+  }
+
+  function kickoffFormHtml(p) {
+    const draft = state.kickDraft[p.roomId] || {};
+    const groups = [];
+    for (const q of p.questions || []) {
+      let g = groups.find((x) => x.memberId === q.memberId);
+      if (!g) groups.push((g = { memberId: q.memberId, items: [] }));
+      g.items.push(q);
+    }
+    return `<div class="pcard kickoff">
+      <div class="pcard-head"><b>킥오프 질문 · ${(p.questions || []).length}개</b><span class="muted">${esc(p.title)}</span></div>
+      <p class="muted small">모르는 항목은 비워 두면 기본값으로 진행합니다. 답이 구체적일수록 초안 품질이 올라갑니다.</p>
+      <div class="kq-list">${groups.map((g) => {
+        const m = memberOf(g.memberId);
+        return `<div class="kq-group"><div class="kq-who">${avatarHtml(m, 'sm')}<b>${esc(m.name)}</b><span class="muted">${esc(m.role)}</span></div>
+          ${g.items.map((q) => `<div class="kq">
+            <div class="kq-q">${esc(q.q)}</div>${q.why ? `<div class="kq-why">${esc(q.why)}</div>` : ''}
+            ${q.options?.length ? `<div class="chips">${q.options.map((o) => `<button type="button" class="chip ${draft[q.id] === o ? 'on' : ''}" data-kq-opt="${esc(q.id)}" data-val="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
+            <textarea rows="1" data-kq="${esc(q.id)}" placeholder="${esc(q.default ? `비워 두면: ${q.default}` : '답변')}">${esc(draft[q.id] || '')}</textarea>
+          </div>`).join('')}</div>`;
+      }).join('')}</div>
+      <div class="pcard-foot"><button class="btn primary" data-kq-submit type="button">답변 보내고 계획 받기</button></div>
+    </div>`;
+  }
+
+  function planCardHtml(p) {
+    const models = state.status?.models || [{ key: 'sonnet', label: 'Sonnet', usage: '보통' }, { key: 'opus', label: 'Opus', usage: '많음' }];
+    const draft = state.modelDraft[p.roomId] || {};
+    const sub = state.status?.usage?.subscription || {};
+    const usageNow = [sub.weekly !== null && sub.weekly !== undefined ? `이번 주 ${sub.weekly}%` : '', sub.fiveHour !== null && sub.fiveHour !== undefined ? `현재 세션 ${sub.fiveHour}%` : ''].filter(Boolean).join(' · ');
+    const hasFable = models.some((m) => m.key === 'fable');
+    return `<div class="pcard plan">
+      <div class="pcard-head"><b>계획 승인</b><span class="muted">${esc(p.title)}</span></div>
+      <details class="brief"><summary>프로젝트 브리프 보기</summary><div class="md">${md(p.brief || '')}</div></details>
+      <div class="sec-title">작업 보드 · ${(p.tasks || []).length}개</div>
+      <ol class="task-list">${(p.tasks || []).map((t) => `<li><span class="tid">${esc(t.id)}</span><div><b>${esc(t.title)}</b>
+        <div class="muted">${esc(memberOf(t.owner).name)} · ${esc(t.deliverable || '')}${t.dependsOn?.length ? ` · 선행 ${esc(t.dependsOn.join(', '))}` : ''}</div></div></li>`).join('')}</ol>
+      <div class="sec-title">팀원별 모델 <span class="muted">팀장이 난이도와 중요도를 보고 골랐습니다. 바꿀 수 있어요.</span></div>
+      <div class="model-rows">${(p.models || []).map((m) => {
+        const who = memberOf(m.memberId);
+        const cur = draft[m.memberId] || m.model;
+        return `<div class="model-row">
+          <div class="mr-who">${avatarHtml(who, 'sm')}<b>${esc(who.name)}</b></div>
+          <div class="mr-score"><span>난이도</span>${dotsMeter(m.difficulty)}<span>중요도</span>${dotsMeter(m.importance)}</div>
+          <select data-model-for="${esc(m.memberId)}" aria-label="${esc(who.name)} 모델">${models.map((o) => `<option value="${esc(o.key)}" ${o.key === cur ? 'selected' : ''}>${esc(o.label)} · 사용량 ${esc(o.usage)}</option>`).join('')}</select>
+          ${cur !== m.suggested ? '<span class="changed">직접 변경</span>' : ''}
+          <div class="mr-reason">${esc(m.reason)}</div>
+        </div>`;
+      }).join('')}</div>
+      <p class="muted small">${usageNow ? `지금 사용량: ${esc(usageNow)} · ` : ''}Opus${hasFable ? '와 Fable' : ''}이 많을수록 사용량이 커집니다.${hasFable ? '' : ' Fable은 설정의 plan을 "max"로 바꾸면 고를 수 있습니다.'}</p>
+      <div class="replan hidden" id="replanBox"><textarea id="replanText" rows="2" placeholder="어떻게 고칠지 적어 주세요. 예: 디자인 시안은 2개만, 법률 검토는 빼 주세요"></textarea>
+        <button class="btn" data-replan-send type="button">이대로 다시 짜기</button></div>
+      <div class="pcard-foot"><button class="btn" data-replan-toggle type="button">계획 수정 요청</button><button class="btn primary" data-approve-plan type="button">승인하고 시작</button></div>
+    </div>`;
+  }
+
+  function progressBarHtml(p) {
+    const tasks = p.tasks || [];
+    const done = tasks.filter((t) => t.status === 'done').length;
+    const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
+    return `<div class="pcard bar">
+      <b class="pb-title">${esc(p.title)}</b>
+      <span class="prog"><i style="width:${pct}%"></i></span><span class="muted">${done}/${tasks.length} 완료</span>
+      ${p.status === 'reviewing' ? '<span class="dots"><i></i><i></i><i></i></span><span>팀장이 최종 검수 중</span>' : ''}
+      ${p.status === 'reviewed' ? '<span class="ok-chip">검수 완료</span>' : ''}
+      <span class="spacer"></span>
+      <button class="btn small" data-tab="project" type="button">보드</button>
+      ${p.status === 'running' ? '<button class="btn small primary" data-review type="button" title="모든 결과물을 팀장이 한 번 검수합니다">최종 검수</button>' : ''}
+      ${p.status === 'reviewed' ? '<button class="btn small" data-review type="button">다시 검수</button><button class="btn small primary" data-finish type="button">프로젝트 마치기</button>' : ''}
+    </div>`;
+  }
+
+  function renderProjectView() {
+    const view = $('projectView');
+    if (!view) return;
+    const p = proj();
+    if (!p) {
+      view.innerHTML = `<div class="empty-state"><div class="big">아직 프로젝트가 없습니다</div>킥오프를 열면 각 파트가 먼저 질문하고, 팀장이 브리프·작업 보드·팀원별 모델을 짠 뒤<br>사장님 승인을 받고 일을 시작합니다.<br><br><button class="btn primary" data-kickoff type="button">킥오프 시작</button></div>`;
+      return;
+    }
+    const tasks = p.tasks || [];
+    const col = (status) => `<div class="board-col"><div class="board-title">${TASK_STATUS[status]} · ${tasks.filter((t) => t.status === status).length}</div>
+      ${tasks.filter((t) => t.status === status).map((t) => {
+        const m = memberOf(t.owner);
+        return `<div class="board-card"><div class="bc-top"><span class="tid">${esc(t.id)}</span><b>${esc(t.title)}</b></div>
+          <div class="bc-who">${avatarHtml(m, 'sm')}${esc(m.name)}</div>
+          ${t.deliverable ? `<div class="muted small">결과물: ${esc(t.deliverable)}</div>` : ''}
+          ${t.done ? `<div class="muted small">완료 기준: ${esc(t.done)}</div>` : ''}
+          <button class="btn small" data-task-cycle="${esc(t.id)}" type="button">${status === 'done' ? '할 일로 되돌리기' : status === 'doing' ? '완료로' : '진행 중으로'}</button></div>`;
+      }).join('')}</div>`;
+    const approved = ['running', 'reviewing', 'reviewed', 'done'].includes(p.status);
+    view.innerHTML = `<div class="pv-head"><h3>${esc(p.title)}</h3><span class="status-chip ${esc(p.status)}">${esc(PROJECT_STATUS[p.status] || p.status)}</span>
+        <span class="spacer"></span>${!projectActive(p) ? '<button class="btn primary small" data-kickoff type="button">새 킥오프</button>' : ''}</div>
+      <div class="muted small">목표: ${esc(p.goal)}</div>
+      ${tasks.length ? `<h4>작업 보드</h4><div class="board">${col('todo')}${col('doing')}${col('done')}</div>
+        <p class="muted small">팀원이 작업을 끝내면 답변에 [완료: T번호]를 적어 자동으로 옮겨집니다. 직접 옮겨도 됩니다.</p>` : ''}
+      ${p.models?.length ? `<h4>팀원별 모델${approved ? '' : ' (승인 전)'}</h4><div class="model-chips">${p.models.map((m) => `<span class="mchip">${avatarHtml(memberOf(m.memberId), 'sm')}${esc(memberOf(m.memberId).name)} <span class="tag ${esc(m.model)}">${esc(MODEL_LABEL[m.model] || m.model)}</span><span class="muted">난이도 ${m.difficulty} · 중요도 ${m.importance}</span></span>`).join('')}</div>` : ''}
+      ${p.brief ? `<h4>프로젝트 브리프</h4><div class="md brief-box">${md(p.brief)}</div>` : ''}
+      ${p.questions?.length ? `<details class="qa"><summary>킥오프 질문과 답변 · ${p.questions.length}개</summary>${p.questions.map((q) => `<div class="qa-row"><b>${esc(memberOf(q.memberId).name)}</b> ${esc(q.q)}<div class="muted">→ ${esc(p.answers?.[q.id] || (p.answers ? `(기본값) ${q.default || '팀장 판단'}` : '아직 답변 전'))}</div></div>`).join('')}</details>` : ''}
+      ${p.history?.length ? `<details class="qa"><summary>지난 프로젝트 · ${p.history.length}개</summary>${p.history.slice().reverse().map((h) => `<div class="qa-row"><b>${esc(h.title)}</b> <span class="muted">${esc(PROJECT_STATUS[h.status] || h.status)}</span></div>`).join('')}</details>` : ''}`;
+  }
+
+  function openKickoffModal() {
+    const r = room();
+    const root = $('modalRoot');
+    root.innerHTML = `<div class="modal-bg" data-close-modal>
+      <div class="modal" role="dialog" aria-modal="true">
+        <h3>킥오프 회의 열기</h3>
+        <label class="field" for="kickGoal">이번 프로젝트에서 이루고 싶은 것</label>
+        <textarea id="kickGoal" rows="4" placeholder="예: 재즈 즉흥연주 연습 앱의 앱스토어 출시 준비. 랜딩 페이지 시안, 가격 정책, 출시 홍보 계획까지"></textarea>
+        <p class="note">1) 이 방 팀원 중 필요한 파트가 질문합니다 → 2) 한 번에 답하면 팀장이 브리프·작업 보드·팀원별 모델(난이도·중요도 판단)을 짭니다 → 3) 승인하시면 시작하고, 검수는 마지막에 한 번만 합니다.</p>
+        <p class="note">참여 팀원: ${esc(roomMembers(r).map((m) => m.name).join(', '))}</p>
+        <div class="actions"><button class="btn" data-close-modal type="button">취소</button><button class="btn primary" data-kick-start type="button">킥오프 시작</button></div>
+      </div></div>`;
+    root.onclick = async (e) => {
+      if (e.target.matches('[data-close-modal]')) { root.innerHTML = ''; root.onclick = null; return; }
+      if (e.target.closest('[data-kick-start]')) {
+        const goal = $('kickGoal').value.trim();
+        if (!goal) { toast('프로젝트 목표를 적어 주세요.'); return; }
+        e.target.disabled = true;
+        try {
+          const data = await post(`/api/rooms/${encodeURIComponent(r.id)}/project/kickoff`, { goal });
+          state.projects[r.id] = data.project;
+          root.innerHTML = '';
+          root.onclick = null;
+          state.tab = 'chat';
+          renderMain('bottom');
+        } catch (err) { toast(err.message); e.target.disabled = false; }
+      }
+    };
+    setTimeout(() => $('kickGoal')?.focus(), 30);
+  }
+
+  async function projectPost(step, body) {
+    const r = room();
+    const data = await post(`/api/rooms/${encodeURIComponent(r.id)}/project/${step}`, body);
+    state.projects[r.id] = data.project;
+    renderHeader();
+    renderProjectSlot();
+    if (state.tab === 'project') renderProjectView();
+    return data.project;
+  }
+
+  // 킥오프 답변 입력은 다시 그려도 지워지지 않게 저장해 둔다.
+  document.addEventListener('input', (e) => {
+    const ta = e.target.closest?.('[data-kq]');
+    if (ta) {
+      const id = state.currentRoomId;
+      (state.kickDraft[id] = state.kickDraft[id] || {})[ta.dataset.kq] = ta.value;
+      ta.closest('.kq')?.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c.dataset.val === ta.value));
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
+    }
+  });
+  document.addEventListener('change', (e) => {
+    const sel = e.target.closest?.('[data-model-for]');
+    if (sel) {
+      const id = state.currentRoomId;
+      (state.modelDraft[id] = state.modelDraft[id] || {})[sel.dataset.modelFor] = sel.value;
+      const slot = $('projectSlot');
+      if (slot) { slot.dataset.key = ''; renderProjectSlot(); }
+    }
+  });
 
   function renderAttachments() {
     const row = $('attRow');
@@ -842,6 +1075,76 @@
     if (appr) {
       appr.disabled = true;
       try { await post(`/api/approvals/${appr.dataset.approve}`, { allow: appr.dataset.allow === '1' }); } catch (err) { toast(err.message); }
+      return;
+    }
+    if (t.closest('[data-kickoff]')) return openKickoffModal();
+    const opt = t.closest('[data-kq-opt]');
+    if (opt) {
+      const ta = document.querySelector(`[data-kq="${CSS.escape(opt.dataset.kqOpt)}"]`);
+      if (ta) {
+        ta.value = ta.value === opt.dataset.val ? '' : opt.dataset.val;
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    if (t.closest('[data-kq-submit]')) {
+      const btn = t.closest('[data-kq-submit]');
+      btn.disabled = true;
+      try {
+        await projectPost('answers', { answers: state.kickDraft[state.currentRoomId] || {} });
+        delete state.kickDraft[state.currentRoomId];
+      } catch (err) { toast(err.message); btn.disabled = false; }
+      return;
+    }
+    if (t.closest('[data-replan-toggle]')) {
+      $('replanBox')?.classList.toggle('hidden');
+      $('replanText')?.focus();
+      return;
+    }
+    if (t.closest('[data-replan-send]')) {
+      const text = $('replanText')?.value.trim();
+      if (!text) { toast('어떻게 고칠지 적어 주세요.'); return; }
+      try { await projectPost('replan', { feedback: text }); delete state.modelDraft[state.currentRoomId]; } catch (err) { toast(err.message); }
+      return;
+    }
+    if (t.closest('[data-approve-plan]')) {
+      const btn = t.closest('[data-approve-plan]');
+      btn.disabled = true;
+      try {
+        await projectPost('approve', { models: state.modelDraft[state.currentRoomId] || {} });
+        delete state.modelDraft[state.currentRoomId];
+      } catch (err) { toast(err.message); btn.disabled = false; }
+      return;
+    }
+    if (t.closest('[data-review]')) {
+      try { await projectPost('review'); } catch (err) { toast(err.message); }
+      return;
+    }
+    if (t.closest('[data-finish]')) {
+      if (!confirm('프로젝트를 마칠까요? 이후 대화는 팀원별 기본 모델로 진행됩니다.')) return;
+      try { await projectPost('finish'); } catch (err) { toast(err.message); }
+      return;
+    }
+    const cyc = t.closest('[data-task-cycle]');
+    if (cyc) {
+      const task = (proj()?.tasks || []).find((x) => x.id === cyc.dataset.taskCycle);
+      if (!task) return;
+      const next = task.status === 'todo' ? 'doing' : task.status === 'doing' ? 'done' : 'todo';
+      try { await projectPost('task', { id: task.id, status: next }); } catch (err) { toast(err.message); }
+      return;
+    }
+    const fb = t.closest('[data-fb]');
+    if (fb) {
+      const msg = (state.messages[state.currentRoomId] || []).find((m) => String(m.id) === fb.dataset.fb);
+      const val = Number(fb.dataset.val);
+      const cur = msg?.meta?.feedback?.value || 0;
+      let note = '';
+      if (val === -1 && cur !== -1) {
+        const answer = prompt('아쉬운 점을 적어 주시면 이 팀원의 다음 작업에 반영합니다. (비워도 됩니다)', '');
+        if (answer === null) return;
+        note = answer;
+      }
+      try { await post(`/api/messages/${fb.dataset.fb}/feedback`, { value: cur === val ? 0 : val, note }); } catch (err) { toast(err.message); }
       return;
     }
     if (t.closest('[data-stop]')) {

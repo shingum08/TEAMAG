@@ -52,6 +52,16 @@ db.exec(`
     room_id TEXT PRIMARY KEY,
     last_read_id INTEGER NOT NULL DEFAULT 0
   );
+  -- 단체방 프로젝트: 킥오프 질문·답변, 브리프, 작업 보드, 팀원별 모델 배정
+  CREATE TABLE IF NOT EXISTS projects (
+    room_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    goal TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,            -- asking | answering | planning | approval | running | reviewing | reviewed | done
+    data TEXT NOT NULL DEFAULT '{}', -- JSON: questions, answers, brief, tasks, models, history
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `);
 
 const now = () => new Date().toISOString();
@@ -148,7 +158,7 @@ export function setRoomMembers(roomId, memberIds) {
 }
 
 export function deleteRoom(id) {
-  for (const t of ['messages', 'room_members', 'sessions', 'reads']) db.prepare(`DELETE FROM ${t} WHERE room_id = ?`).run(id);
+  for (const t of ['messages', 'room_members', 'sessions', 'reads', 'projects']) db.prepare(`DELETE FROM ${t} WHERE room_id = ?`).run(id);
   db.prepare('DELETE FROM rooms WHERE id = ?').run(id);
 }
 
@@ -160,6 +170,15 @@ export function addMessage({ roomId, authorKind, authorId = null, text = '', att
     )
     .run(roomId, authorKind, authorId, text, JSON.stringify(attachments), JSON.stringify(files), JSON.stringify(meta), now());
   return getMessage(Number(res.lastInsertRowid));
+}
+
+// 메시지 meta에 값을 덧붙인다 (예: 사용자 평가 👍/👎)
+export function patchMessageMeta(id, patch) {
+  const msg = getMessage(id);
+  if (!msg) return null;
+  const meta = { ...msg.meta, ...patch };
+  db.prepare('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), id);
+  return getMessage(id);
 }
 
 export function getMessage(id) {
@@ -230,4 +249,47 @@ export function ensureDefaultRooms(members) {
     createRoom({ id: 'team-all', name: '전체 팀', kind: 'group', memberIds: members.map((m) => m.id) });
     db.prepare('UPDATE rooms SET pinned = 1 WHERE id = ?').run('team-all');
   }
+}
+
+// ---- 프로젝트 ----
+function rowToProject(r) {
+  if (!r) return null;
+  return { roomId: r.room_id, title: r.title, goal: r.goal, status: r.status, ...(parse(r.data) || {}), createdAt: r.created_at, updatedAt: r.updated_at };
+}
+
+export function getProject(roomId) {
+  return rowToProject(db.prepare('SELECT * FROM projects WHERE room_id = ?').get(roomId));
+}
+
+export function listProjects() {
+  return db.prepare('SELECT * FROM projects').all().map(rowToProject);
+}
+
+// 프로젝트를 새로 시작한다. 같은 방의 이전 프로젝트는 기록(history)으로 옮긴다.
+export function startProject(roomId, { title, goal }) {
+  const prev = getProject(roomId);
+  const history = prev ? [...(prev.history || []), { title: prev.title, goal: prev.goal, status: prev.status, brief: prev.brief || '', endedAt: now() }].slice(-10) : [];
+  const t = now();
+  db.prepare(
+    `INSERT INTO projects (room_id, title, goal, status, data, created_at, updated_at) VALUES (?, ?, ?, 'asking', ?, ?, ?)
+     ON CONFLICT(room_id) DO UPDATE SET title = excluded.title, goal = excluded.goal, status = 'asking', data = excluded.data,
+       created_at = excluded.created_at, updated_at = excluded.updated_at`,
+  ).run(roomId, title, goal, JSON.stringify({ history }), t, t);
+  return getProject(roomId);
+}
+
+// 상태와 데이터 일부를 바꾼다.
+export function updateProject(roomId, { status, title, ...patch } = {}) {
+  const cur = getProject(roomId);
+  if (!cur) return null;
+  const { roomId: _r, title: _t, goal: _g, status: _s, createdAt: _c, updatedAt: _u, ...data } = cur;
+  const next = { ...data, ...patch };
+  db.prepare('UPDATE projects SET status = ?, title = ?, data = ?, updated_at = ? WHERE room_id = ?').run(
+    status || cur.status,
+    title || cur.title,
+    JSON.stringify(next),
+    now(),
+    roomId,
+  );
+  return getProject(roomId);
 }
