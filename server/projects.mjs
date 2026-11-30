@@ -762,7 +762,7 @@ async function stageWork(roomId, ctl) {
           phase: 'work',
           // 디자인·별도 결과물은 깊게 생각하고 캡처로 확인할 여유를 준다
           effort: design ? 'high' : 'medium',
-          maxTurns: member?.capabilities.includes('code') ? 25 : design ? 30 : 18,
+          maxTurns: member?.capabilities.includes('code') ? 40 : design ? 40 : 18,
           noTranscript: true,
           fresh: true,
           chain,

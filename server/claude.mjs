@@ -170,7 +170,10 @@ export async function ask({
       },
     });
 
-    for await (const m of q) {
+    // 작업 단계 한도에 닿으면 SDK가 오류로 끝낼 수 있다 → 지금까지의 결과를 '미완료'로 돌려준다
+    let maxHit = false;
+    try {
+      for await (const m of q) {
       if (m.type === 'system' && m.subtype === 'init') {
         init = m;
       } else if (m.type === 'assistant') {
@@ -186,28 +189,32 @@ export async function ask({
       } else if (m.type === 'result') {
         result = m;
       }
+      }
+    } catch (err) {
+      if (/maximum number of turns|max_turns/i.test(String(err?.message || err))) maxHit = true;
+      else throw err;
     }
+    if (result?.subtype === 'error_max_turns') maxHit = true;
 
-    if (!result) throw new Error('Claude가 답을 끝내지 못했습니다.');
-    if (result.subtype === 'error_max_turns') {
-      throw new Error(`작업 단계가 너무 많아 멈췄습니다(최대 ${maxTurns}단계). 일을 나눠서 다시 맡겨 주세요.`);
-    }
-    if (result.subtype !== 'success' || result.is_error) {
+    if (!result && !maxHit) throw new Error('Claude가 답을 끝내지 못했습니다.');
+    if (!maxHit && (result.subtype !== 'success' || result.is_error)) {
       const detail = (result.errors && result.errors.join(' / ')) || result.result || result.subtype;
       throw new Error(`Claude 응답 오류: ${detail}`);
     }
 
     if (rateLimit) lastRateLimit = { ...rateLimit, receivedAt: new Date().toISOString() };
 
-    const usage = result.usage || {};
+    const usage = result?.usage || {};
     const reply = {
-      text: (result.result || text).trim(),
-      sessionId: result.session_id,
+      text: ((maxHit ? '' : result?.result) || text).trim(),
+      sessionId: result?.session_id || init?.session_id || null,
+      incomplete: maxHit, // 단계 한도로 끝까지 못 함
+      maxTurns,
       model: init?.model || model,
       apiKeySource: init?.apiKeySource ?? null,
       claudeCodeVersion: init?.claude_code_version ?? null,
-      durationMs: result.duration_ms ?? Date.now() - started,
-      numTurns: result.num_turns ?? null,
+      durationMs: result?.duration_ms ?? Date.now() - started,
+      numTurns: result?.num_turns ?? null,
       toolCalls,
       usage: {
         inputTokens: usage.input_tokens ?? 0,
@@ -215,7 +222,7 @@ export async function ask({
         cacheReadTokens: usage.cache_read_input_tokens ?? 0,
         cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
       },
-      costUsd: result.total_cost_usd ?? 0,
+      costUsd: result?.total_cost_usd ?? 0,
       rateLimit,
     };
 

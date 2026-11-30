@@ -32,6 +32,8 @@ export const WORK_DIR = 'work'; // 중간 작업 파일 (스크립트, 미리보
 // 채팅 안에서 팀원끼리 일을 주고받을 때 쓰는 모델과 상한 (사용량 절약)
 const DELEGATE_MODEL = 'sonnet';
 const DELEGATE_MAX_TURNS = 20;
+const HEAVY_MAX_TURNS = 40; // 디자이너(화면 캡처)·개발처럼 단계가 많은 팀원
+const CONTINUE_MAX_TURNS = 15; // 단계 한도에 닿았을 때 한 번 더 주는 마무리 단계
 // 단체방 일반 대화에서 팀장은 요청을 나누고 정리만 하므로 Sonnet으로 충분하다 (프로젝트에서는 승인된 모델)
 const leaderChatModel = () => settings.leaderModel || 'sonnet';
 // 디자이너가 쓰는 도구와 참고 자료
@@ -367,7 +369,10 @@ async function runJob(job) {
         (delegated ? DELEGATE_MODEL : member.id === LEADER_ID && room.kind === 'group' ? leaderChatModel() : member.model),
       effort: o.effort,
       tools: o.noTools ? [] : o.tools || toolsFor(member.capabilities),
-      maxTurns: o.maxTurns || (delegated ? DELEGATE_MAX_TURNS : undefined),
+      maxTurns:
+        o.continueTurns ||
+        o.maxTurns ||
+        (member.capabilities.includes('shot') || member.capabilities.includes('code') ? HEAVY_MAX_TURNS : delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
       onStart: () => {
         job.status = 'running';
@@ -393,6 +398,28 @@ async function runJob(job) {
     return { reply, latestId };
   };
 
+  // 단계 한도에 닿으면 같은 세션을 이어서 한 번만 마무리시킨다
+  const finishUp = async (first) => {
+    job.activity.push({ at: new Date().toISOString(), text: '작업 단계 한도에 닿아 마무리 중' });
+    emitJob(job);
+    const sess = first.reply.sessionId;
+    const saved = { instruction: job.instruction, opts: job.opts };
+    job.instruction = `[마무리]\n작업 단계 한도(${first.reply.maxTurns}단계)에 닿아 멈췄다. 이미 만든 파일은 그대로 두고, 남은 핵심만 짧게 마무리해 결과를 답하라. 새 조사나 큰 작업은 벌이지 않는다. 끝내지 못한 것은 "남은 일"로 적는다.`;
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, continueTurns: CONTINUE_MAX_TURNS };
+    try {
+      if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
+      const second = await attempt(Boolean(sess));
+      const merged = second.reply;
+      merged.text = [first.reply.text, merged.text].filter(Boolean).join('\n\n');
+      merged.toolCalls += first.reply.toolCalls;
+      for (const k of Object.keys(merged.usage)) merged.usage[k] += first.reply.usage[k] || 0;
+      return { reply: merged, latestId: second.latestId };
+    } finally {
+      job.instruction = saved.instruction;
+      job.opts = saved.opts;
+    }
+  };
+
   let outcome;
   try {
     try {
@@ -409,7 +436,9 @@ async function runJob(job) {
         throw err;
       }
     }
+    if (outcome.reply.incomplete && !job.controller.signal.aborted) outcome = await finishUp(outcome);
     const { reply, latestId } = outcome;
+    if (reply.incomplete) reply.text = `${reply.text || ''}\n\n(작업 단계 한도에 닿아 일부만 마쳤습니다. 만든 파일은 방 폴더에 있습니다. "이어서 해줘"라고 하면 계속합니다.)`.trim();
 
     // 결과 파일: 직접 쓴 파일 + (명령 실행 권한이 있으면) 그동안 새로 생긴 파일
     const files = new Map();
