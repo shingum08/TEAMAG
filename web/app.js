@@ -35,7 +35,7 @@
   const PHASE_LABEL = { meeting: '회의', work: '섹션 작성', feedback: '상호 피드백', compile: '정리' };
   const TASK_STATUS = { todo: '할 일', doing: '진행 중', done: '완료' };
   const STAGES = [['meeting', '팀 회의'], ['work', '섹션 작성'], ['feedback', '상호 피드백'], ['compile', '보고서 정리']];
-  const CAP_LABEL = { web: '웹', files: '파일', code: '명령(승인)' };
+  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처' };
 
   // ---------- 공통 도우미 ----------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -182,8 +182,8 @@
   // ---------- 데이터 불러오기 ----------
   async function bootstrap() {
     const data = await api('/api/bootstrap');
-    state.members = data.members;
-    state.byId = Object.fromEntries(data.members.map((m) => [m.id, m]));
+    applyMembers(data);
+    state.templates = data.personaTemplates || [];
     state.rooms = data.rooms;
     state.approvals = data.approvals;
     state.projects = Object.fromEntries((data.projects || []).map((p) => [p.roomId, p]));
@@ -196,6 +196,14 @@
     }
     renderAll();
     if (state.currentRoomId) await loadMessages(state.currentRoomId, true);
+  }
+
+  // 팀원 목록 반영 (숨긴 팀원도 이름은 알아야 지난 메시지를 그릴 수 있다)
+  function applyMembers(data) {
+    state.members = data.members;
+    state.allMembers = data.allMembers || data.members;
+    state.byId = Object.fromEntries([...state.allMembers, ...data.members].map((m) => [m.id, m]));
+    buildMentionRe();
   }
 
   async function loadMessages(roomId, reset) {
@@ -297,6 +305,10 @@
         list[i] = msg;
         if (msg.roomId === state.currentRoomId && state.tab === 'chat') renderMessages('keep');
       }
+    });
+    es.addEventListener('members', (e) => {
+      applyMembers(JSON.parse(e.data));
+      renderAll();
     });
     es.addEventListener('rooms', (e) => {
       const fresh = JSON.parse(e.data);
@@ -457,9 +469,17 @@
     document.getElementById('navChat').classList.toggle('active', state.view === 'chat');
     document.getElementById('navTeam').classList.toggle('active', state.view === 'team');
     if (state.view === 'team') {
+      const hidden = (state.allMembers || []).filter((m) => m.hidden);
       main.innerHTML = `<div class="room-head"><button class="icon-btn back-btn" data-back type="button" aria-label="뒤로">‹</button>
-        <div class="title"><h2>팀원 ${state.members.length}명</h2><div class="sub">역할·말투·모델은 personas 폴더의 파일에서 고칩니다</div></div></div>
-        <div class="member-grid">${state.members.map(memberCardHtml).join('')}</div>`;
+        <div class="title"><h2>팀원 ${state.members.length}명</h2><div class="sub">카드의 "편집"으로 이름·관점·말투·모델·능력을 바꿀 수 있어요</div></div></div>
+        <div class="team-scroll"><div class="member-grid">
+          <button class="member-card add-card" data-persona-new type="button"><span class="plus">＋</span><b>팀원 추가</b>
+            <span class="muted">같은 역할도 관점을 다르게 여러 명 둘 수 있어요<br>(예: 미니멀 디자이너, 브랜드 감성 디자이너)</span></button>
+          ${state.members.map(memberCardHtml).join('')}
+        </div>
+        ${hidden.length ? `<h3 class="hidden-title">숨긴 팀원 · ${hidden.length}</h3><div class="member-grid">${hidden.map((m) => `<div class="member-card dim">
+          <div class="top">${avatarHtml(m, 'lg')}<div><h4>${esc(m.name)}</h4><div class="role">${esc(m.role)}</div></div></div>
+          <div><button class="btn small" data-persona-show="${esc(m.id)}" type="button">다시 보이기</button></div></div>`).join('')}</div>` : ''}</div>`;
       return;
     }
     const r = room();
@@ -513,7 +533,10 @@
       <div class="top">${avatarHtml(m, 'lg')}<div><h4>${esc(m.name)}</h4><div class="role">${esc(m.role)}</div></div></div>
       <div class="role">말투: ${esc(m.tone)}</div>
       <div class="tags"><span class="tag ${k}">${MODEL_LABEL[k]}</span>${(m.capabilities || []).map((c) => `<span class="tag cap">${CAP_LABEL[c] || esc(c)}</span>`).join('')}</div>
-      <div><button class="btn small" data-open-dm="${esc(m.id)}" type="button">1:1 대화</button></div>
+      ${m.perspective ? `<div class="role persp">관점: ${esc(m.perspective)}</div>` : ''}
+      <div class="card-actions"><button class="btn small" data-open-dm="${esc(m.id)}" type="button">1:1 대화</button>
+        <button class="btn small" data-persona-edit="${esc(m.id)}" type="button">편집</button>
+        ${m.custom ? '<span class="tag cap">내가 만든 팀원</span>' : m.changed ? '<span class="tag cap">수정됨</span>' : ''}</div>
     </div>`;
   }
 
@@ -592,6 +615,11 @@
     if (meta.durationMs) metaBits.push(`${(meta.durationMs / 1000).toFixed(0)}초`);
     if (meta.toolCalls) metaBits.push(`도구 ${meta.toolCalls}회`);
     if (meta.tokens) metaBits.push(`토큰 ${Number(meta.tokens).toLocaleString('ko-KR')}`);
+    if (meta.usage?.calls > 1 || meta.project === 'final') {
+      const u = meta.usage || {};
+      const five = u.fiveStart !== null && u.fiveStart !== undefined && u.fiveEnd !== null && u.fiveEnd !== undefined ? ` · 5시간 ${u.fiveStart}%→${u.fiveEnd}%` : '';
+      metaBits.push(`이번 요청 전체: 호출 ${u.calls || 0}회 · 토큰 ${Number(u.tokens || 0).toLocaleString('ko-KR')}${five}`);
+    }
     const cont = sameAuthor && !dayLine;
     return `${dayLine}<div class="msg ${cont ? 'cont' : 'first'}">${avatarHtml(who)}<div class="body">
       ${cont ? '' : `<div class="who"><b>${esc(who.name)}</b><span class="ai-badge">AI</span><time>${esc(timeText(m.createdAt))}</time></div>`}
@@ -1023,6 +1051,86 @@
     } catch (err) { toast(err.message); input.value = text; }
   }
 
+  // ---------- 팀원 만들기·편집 ----------
+  const PERSONA_COLORS = ['#2563EB', '#0891B2', '#059669', '#65A30D', '#D97706', '#DC2626', '#DB2777', '#7C3AED', '#475569', '#0F766E'];
+  const PERSP_EXAMPLE = {
+    designer: '예: 정보 위계와 가독성 우선, 미니멀하고 절제된 디자인 / 또는 브랜드 감성과 과감한 그래픽 우선',
+    marketing: '예: 데이터·퍼포먼스 마케팅 중심 / 또는 브랜드 스토리텔링 중심',
+    strategist: '예: 보수적으로 리스크부터 본다 / 또는 빠른 실행과 실험 우선',
+    developer: '예: 안정성·테스트 우선 / 또는 빠른 프로토타입 우선',
+  };
+  function openPersonaModal(id) {
+    const cur = id ? (state.allMembers || []).find((m) => m.id === id) : null;
+    const root = $('modalRoot');
+    const tpls = state.templates || [];
+    const models = [['sonnet', 'Sonnet (기본)'], ['opus', 'Opus (높은 품질, 사용량 많음)'], ['haiku', 'Haiku (가벼운 일)'], ...((state.status?.models || []).some((m) => m.key === 'fable') ? [['fable', 'Fable (Max 요금제)']] : [])];
+    const caps = [['web', '웹 검색·읽기'], ['files', '파일 만들기'], ['shot', '화면 캡처 (디자인 확인)'], ['code', '명령 실행 (개발·PC 작업)']];
+    let base = cur ? cur.base : 'designer';
+    const v = cur || {};
+    const render = () => {
+      const tpl = tpls.find((t) => t.id === base);
+      const pick = (k, d) => (cur ? cur[k] : tpl ? tpl[k] : d);
+      const capsNow = cur ? cur.capabilities : tpl ? tpl.capabilities : ['web', 'files'];
+      const color = cur ? cur.color : PERSONA_COLORS[(state.members.length + 1) % PERSONA_COLORS.length];
+      root.innerHTML = `<div class="modal-bg" data-close-modal><div class="modal persona-modal" role="dialog" aria-modal="true">
+        <h3>${cur ? `${esc(cur.name)} 편집` : '팀원 추가'}</h3>
+        ${cur ? '' : `<label class="field" for="pBase">역할 틀</label>
+          <select id="pBase">${tpls.map((t) => `<option value="${esc(t.id)}" ${t.id === base ? 'selected' : ''}>${esc(t.name)} — ${esc(t.role)}</option>`).join('')}
+            <option value="custom" ${base === 'custom' ? 'selected' : ''}>기타 — 원하는 역할을 직접 만들기</option></select>
+          <p class="note">역할 틀을 고르면 그 역할의 일하는 방식(정확성 규칙 포함)을 물려받고, 이름과 관점만 다르게 만들 수 있어요.</p>`}
+        <div class="pf-row">
+          <div><label class="field" for="pName">이름 (멘션할 때 쓰는 이름)</label><input id="pName" maxlength="20" value="${esc(v.name || '')}" placeholder="${base === 'designer' ? '예: 미니멀 디자이너' : '예: 그로스 마케터'}"></div>
+          <div><label class="field" for="pModel">모델</label><select id="pModel">${models.map(([k, l]) => `<option value="${k}" ${modelKey(pick('model', 'sonnet')) === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        </div>
+        <label class="field" for="pRole">역할 한 줄</label><input id="pRole" maxlength="80" value="${esc(pick('role', ''))}" placeholder="예: 앱 화면 UX 리서치와 사용성 평가">
+        <label class="field" for="pPersp">관점·성향 <span class="muted">(같은 역할의 다른 팀원과 다르게 생각하는 점)</span></label>
+        <textarea id="pPersp" rows="2" maxlength="400" placeholder="${esc(PERSP_EXAMPLE[base] || '예: 숫자와 근거로만 판단한다 / 사용자 입장에서 먼저 본다')}">${esc(v.perspective || '')}</textarea>
+        <label class="field" for="pTone">말투</label><input id="pTone" maxlength="80" list="toneList" value="${esc(pick('tone', '업무용 존댓말'))}">
+        <datalist id="toneList"><option value="업무용 존댓말"><option value="간결한 존댓말, 결론만"><option value="친근한 반말"><option value="차분하고 따뜻한 존댓말"><option value="도깨비 김고은 스타일"><option value="미스터 션샤인 변요한 스타일"></datalist>
+        <label class="field">할 수 있는 일</label>
+        <div class="pf-caps">${caps.map(([k, l]) => `<label class="pref big"><input type="checkbox" data-cap="${k}" ${capsNow.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+        <label class="field">색</label>
+        <div class="pf-colors">${PERSONA_COLORS.map((c) => `<label class="swatch" style="background:${c}"><input type="radio" name="pColor" value="${c}" ${c === color ? 'checked' : ''} aria-label="${c}"></label>`).join('')}</div>
+        <label class="field" for="pExtra">${base === 'custom' ? '이 팀원이 하는 일과 일하는 방식' : '추가로 지킬 것 (선택)'}</label>
+        <textarea id="pExtra" rows="4" maxlength="3000" placeholder="${base === 'custom' ? '예: 앱스토어 리뷰를 모아 불만 유형을 분류하고, 개선 우선순위를 표로 정리한다. 리뷰 원문 링크를 남긴다.' : '예: 시안은 항상 다크 모드 버전도 함께 만든다'}">${esc(v.extra || '')}</textarea>
+        <div class="actions">
+          ${cur && cur.id !== 'leader' ? `<button class="btn danger left" data-persona-remove type="button">${cur.custom ? '삭제' : '숨기기'}</button>` : ''}
+          ${cur && !cur.custom && cur.changed ? '<button class="btn left" data-persona-reset type="button">기본값으로</button>' : ''}
+          <button class="btn" data-close-modal type="button">취소</button><button class="btn primary" data-persona-save type="button">${cur ? '저장' : '팀원 만들기'}</button>
+        </div></div></div>`;
+      const sel = $('pBase');
+      if (sel) sel.onchange = () => { base = sel.value; render(); };
+    };
+    render();
+    root.onclick = async (e) => {
+      if (e.target.matches('[data-close-modal]')) { root.innerHTML = ''; root.onclick = null; return; }
+      const done = async (fn) => {
+        try { await fn(); root.innerHTML = ''; root.onclick = null; await bootstrap(); state.view = 'team'; renderAll(); } catch (err) { toast(err.message); }
+      };
+      if (e.target.closest('[data-persona-remove]')) {
+        if (!confirm(cur.custom ? `"${cur.name}" 팀원을 삭제할까요? 1:1 대화방도 함께 지워집니다.` : `"${cur.name}" 팀원을 숨길까요? 언제든 다시 보이게 할 수 있어요.`)) return;
+        return done(() => post(`/api/personas/${encodeURIComponent(cur.id)}/delete`));
+      }
+      if (e.target.closest('[data-persona-reset]')) return done(() => post(`/api/personas/${encodeURIComponent(cur.id)}/reset`));
+      if (e.target.closest('[data-persona-save]')) {
+        const body = {
+          name: $('pName').value.trim(),
+          role: $('pRole').value.trim(),
+          perspective: $('pPersp').value.trim(),
+          tone: $('pTone').value.trim(),
+          model: $('pModel').value,
+          extra: $('pExtra').value.trim(),
+          color: root.querySelector('input[name="pColor"]:checked')?.value,
+          capabilities: [...root.querySelectorAll('[data-cap]')].filter((c) => c.checked).map((c) => c.dataset.cap),
+        };
+        if (!body.name) { toast('이름을 적어 주세요.'); return; }
+        if (!cur) body.base = base;
+        return done(() => (cur ? post(`/api/personas/${encodeURIComponent(cur.id)}/update`, body) : post('/api/personas', body)));
+      }
+    };
+    setTimeout(() => $('pName')?.focus(), 30);
+  }
+
   async function openMdViewer(roomId, rel) {
     const root = $('modalRoot');
     root.innerHTML = `<div class="modal-bg" data-close-modal><div class="modal md-viewer" role="dialog" aria-modal="true">
@@ -1340,6 +1448,14 @@
       return;
     }
     if (t.closest('[data-kickoff]')) return openKickoffModal();
+    if (t.closest('[data-persona-new]')) return openPersonaModal(null);
+    const pe = t.closest('[data-persona-edit]');
+    if (pe) return openPersonaModal(pe.dataset.personaEdit);
+    const ps = t.closest('[data-persona-show]');
+    if (ps) {
+      try { await post(`/api/personas/${encodeURIComponent(ps.dataset.personaShow)}/show`); await bootstrap(); state.view = 'team'; renderAll(); } catch (err) { toast(err.message); }
+      return;
+    }
     const thr = t.closest('[data-thread]');
     if (thr) return openThread(Number(thr.dataset.thread));
     if (t.closest('[data-close-thread]')) return closeThread();

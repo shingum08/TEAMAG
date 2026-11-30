@@ -11,6 +11,7 @@ const CAPABILITY_TOOLS = {
   web: ['WebSearch', 'WebFetch'],
   files: ['Write', 'Edit'],
   code: ['Bash'],
+  shot: ['Bash'], // 화면 캡처 스크립트만 (orchestrator가 다른 명령은 막는다)
 };
 
 export function toolsFor(capabilities = []) {
@@ -129,6 +130,7 @@ export async function ask({
   signal,
   cwd = PATHS.workspace,
   onStart,
+  effort, // 'low' | 'medium' | 'high' | 'xhigh' | 'max' (생각 깊이. 높을수록 품질↑ 사용량↑)
 }) {
   await acquire();
   if (signal?.aborted) {
@@ -162,6 +164,7 @@ export async function ask({
         permissionMode: tools.length ? 'default' : 'dontAsk',
         ...(canUseTool && tools.length ? { canUseTool } : {}),
         settingSources: [],
+        ...(effort ? { effort } : {}),
         abortController,
         ...(resume ? { resume } : {}),
       },

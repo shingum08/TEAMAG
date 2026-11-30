@@ -468,3 +468,26 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
   .thread-panel { top: 0 !important; width: 100%; z-index: 30; }
   .main.thread-open > .messages, .main.thread-open > #projectSlot, .main.thread-open > #approvalSlot, .main.thread-open > .working, .main.thread-open > .composer, .main.thread-open > #bannerSlot { margin-right: 0; }
 }
+/* 팀원 추가·편집 */
+.add-card { border: 1.5px dashed var(--line-strong); background: #FAFBFC; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; font: inherit; color: var(--text); min-height: 170px; }
+.add-card:hover { border-color: var(--accent); background: var(--accent-soft); }
+.add-card .plus { font-size: 28px; color: var(--accent); line-height: 1; }
+.add-card .muted { font-size: 12.5px; line-height: 1.5; }
+.member-card.dim { opacity: .7; }
+.member-card .persp { color: #1E4FA8; }
+.card-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.hidden-title { margin: 26px 22px 10px; font-size: 14px; color: var(--muted); }
+.modal.persona-modal { width: min(620px, 94vw); max-height: 92vh; overflow-y: auto; }
+.persona-modal input:not([type]), .persona-modal input[type="text"], .persona-modal select, .persona-modal textarea { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: 9px; font: inherit; font-size: 14px; background: #fff; }
+.persona-modal input:focus, .persona-modal select:focus, .persona-modal textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.pf-row { display: grid; grid-template-columns: 1fr 220px; gap: 12px; }
+.pf-caps { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.pf-colors { display: flex; gap: 8px; flex-wrap: wrap; }
+.swatch { width: 30px; height: 30px; border-radius: 8px; cursor: pointer; display: grid; place-items: center; }
+.swatch input { appearance: none; margin: 0; width: 30px; height: 30px; border-radius: 8px; cursor: pointer; }
+.swatch input:checked { box-shadow: 0 0 0 3px #fff inset, 0 0 0 2px var(--text); }
+.persona-modal .actions .left { margin-right: auto; }
+.persona-modal .actions .left + .left { margin-right: auto; margin-left: 0; }
+@media (max-width: 860px) { .pf-row, .pf-caps { grid-template-columns: 1fr; } }
+.team-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 30px; }
+.team-scroll .member-grid { flex: none; overflow: visible; }

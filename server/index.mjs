@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { exec } from 'node:child_process';
 import { PATHS, ensureFolders, loadSettings } from './paths.mjs';
-import { loadPersonas, publicMember } from './personas.mjs';
+import { createPersona, updatePersona, removePersona, resetPersona, personaTemplates, loadPersonas, publicMember } from './personas.mjs';
 import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { listApprovals, decideApproval, onApprovalsChange } from './approvals.mjs';
@@ -91,6 +91,25 @@ function statusPayload() {
     workspace: PATHS.workspace,
     maxRuns: settings.chat?.maxAgentRunsPerRequest ?? 10,
   };
+}
+
+// 팀원이 바뀌면: 1:1 방을 맞추고, 새 팀원은 '전체 팀' 방에 넣고, 없어진 팀원은 방에서 뺀다.
+function afterMembersChange({ added, removed } = {}) {
+  const members = loadPersonas();
+  db.ensureDefaultRooms(members);
+  const valid = new Set(members.map((m) => m.id));
+  for (const r of db.listRooms()) {
+    if (r.kind === 'dm') {
+      if (!valid.has(r.memberIds[0])) db.deleteRoom(r.id);
+      continue;
+    }
+    let ids = r.memberIds.filter((id) => valid.has(id));
+    if (added && r.id === 'team-all' && valid.has(added) && !ids.includes(added)) ids = [...ids, added];
+    if (ids.length !== r.memberIds.length || ids.some((id, i) => id !== r.memberIds[i])) db.setRoomMembers(r.id, ids);
+  }
+  broadcast('members', { members: membersPayload(), allMembers: loadPersonas({ includeHidden: true }).map(publicMember) });
+  broadcast('rooms', db.listRooms());
+  if (removed) console.log(`[팀원] ${removed} 정리`);
 }
 
 function membersPayload() {
@@ -182,6 +201,8 @@ async function route(req, res) {
     if (pathname === '/api/bootstrap') {
       return sendJson(res, 200, {
         members: membersPayload(),
+        allMembers: loadPersonas({ includeHidden: true }).map(publicMember),
+        personaTemplates: personaTemplates(),
         rooms: db.listRooms(),
         jobs: orch.activeJobs(),
         approvals: listApprovals(),
@@ -318,6 +339,23 @@ async function route(req, res) {
         broadcast('rooms', db.listRooms());
         return sendJson(res, 200, { ok: true });
       }
+    }
+
+    // ---- 팀원 만들기·고치기 ----
+    if (pathname === '/api/personas') {
+      const m = createPersona(await readJson(req));
+      afterMembersChange({ added: m.id });
+      return sendJson(res, 200, { member: publicMember(m) });
+    }
+    const personaMatch = pathname.match(/^\/api\/personas\/([\w-]+)\/(update|delete|reset|show)$/);
+    if (personaMatch) {
+      const [, id, op] = personaMatch;
+      if (op === 'update') updatePersona(id, await readJson(req));
+      else if (op === 'delete') removePersona(id);
+      else if (op === 'reset') resetPersona(id);
+      else updatePersona(id, { hidden: false });
+      afterMembersChange({ removed: op === 'delete' ? id : null, added: op === 'show' ? id : null });
+      return sendJson(res, 200, { ok: true });
     }
 
     if (pathname === '/api/prefs') {

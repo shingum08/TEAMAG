@@ -9,6 +9,7 @@ import * as db from './db.mjs';
 import { ask, toolsFor, getLastRateLimit } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { getPrefs } from './prefs.mjs';
+import { PATHS } from './paths.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -30,7 +31,13 @@ export const WORK_DIR = 'work'; // 중간 작업 파일 (스크립트, 미리보
 
 // 채팅 안에서 팀원끼리 일을 주고받을 때 쓰는 모델과 상한 (사용량 절약)
 const DELEGATE_MODEL = 'sonnet';
-const DELEGATE_MAX_TURNS = 12;
+const DELEGATE_MAX_TURNS = 20;
+// 단체방 일반 대화에서 팀장은 요청을 나누고 정리만 하므로 Sonnet으로 충분하다 (프로젝트에서는 승인된 모델)
+const leaderChatModel = () => settings.leaderModel || 'sonnet';
+// 디자이너가 쓰는 도구와 참고 자료
+const SHOT_SCRIPT = path.join(PATHS.root, 'tools', 'screenshot.mjs');
+const LIBRARY_DIR = path.join(PATHS.root, 'library');
+const isShotCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n]*tools[\\/]screenshot\.mjs"?\s+[^;&|`$><]+$/i.test(String(cmd || ''));
 
 // ---------- 사용량 상한 ----------
 export function fiveHourPercent() {
@@ -139,7 +146,8 @@ function roomNote(room, member, roomMembers) {
   const can = ['첨부 파일과 방 폴더의 파일 읽기'];
   if (caps.includes('web')) can.push('웹 검색, 웹 페이지 읽기');
   if (caps.includes('files')) can.push('방 폴더에 파일 만들기·수정');
-  if (caps.includes('code')) can.push('명령 실행(사용자 승인 후)');
+  if (caps.includes('code')) can.push(getPrefs().autoApprove ? '명령 실행' : '명령 실행(사용자 승인 후)');
+  if (caps.includes('shot') && !caps.includes('code')) can.push('화면 캡처');
   const others = roomMembers.filter((m) => m.id !== member.id).map((m) => m.name);
   const lines = [
     '[지금 있는 곳]',
@@ -151,6 +159,12 @@ function roomNote(room, member, roomMembers) {
       : '- 파일을 만들 수는 없다. 결과는 답변으로 준다.',
     '- 사용자에게 주는 결과물은 사람이 바로 읽을 수 있는 문서(Markdown·HTML)로 준다. 코드만 던지지 않는다 (개발 작업 자체가 목적일 때만 코드).',
     `- 쓸 수 있는 도구: ${can.join(', ')}.`,
+    ...(caps.includes('shot')
+      ? [
+          `- 화면 캡처: Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 열어 본다. PC는 1440 3000, 모바일은 390 2400 정도.`,
+          `- 디자인 참고 라이브러리: ${path.join(LIBRARY_DIR, 'design', '스타일_DNA.md')} (방향·팔레트·글꼴 불러오기 규칙)`,
+        ]
+      : []),
     '- PPT·Word·Excel 원본 파일 생성은 아직 연결되지 않았다. HTML(시안·슬라이드), Markdown(문서), CSV(표), SVG(그림), 코드 파일로 만든다. 디자인 시안은 브라우저에서 바로 열리는 HTML 한 파일로 만든다.',
     getPrefs().autoApprove
       ? '- 명령 실행과 방 폴더 밖 파일 접근은 자동 승인된다. 디스크 포맷·시스템 파일 삭제 같은 위험한 명령은 막힌다. 개인정보를 건드리는 작업은 하지 않는다.'
@@ -175,7 +189,10 @@ function roomNote(room, member, roomMembers) {
         '- 긴 문서나 여러 파트의 결과물이 필요한 일이면 사용자에게 방 위쪽의 "킥오프"로 프로젝트를 시작하자고 제안한다 (회의 → 섹션 작성 → 상호 피드백 → 보고서 1개).',
       );
     } else {
-      lines.push('- 팀장이나 다른 팀원이 부르면, 네 전문 분야 관점에서 꼭 필요한 내용만 15줄 이내로 답한다. 긴 문서를 새로 만들지 않는다.');
+      lines.push(
+        '- 팀장이나 다른 팀원이 의견을 물으면 네 전문 분야 관점에서 꼭 필요한 내용만 15줄 이내로 답한다.',
+        '- 시안·문서·코드 같은 결과물 제작을 맡았으면 파일로 제대로 만들고, 답변은 무엇을 만들었는지 5줄 이내 요약으로 한다.',
+      );
     }
     const pnote = projectNote(room.id, member.id);
     if (pnote) lines.push('', pnote);
@@ -201,7 +218,13 @@ function makeCanUseTool(member, job, base) {
   return async (toolName, input, { signal } = {}) => {
     if (toolName === 'WebSearch' || toolName === 'WebFetch') return allow(input);
     const target = input?.file_path ?? input?.notebook_path ?? input?.path;
-    if (['Read', 'Glob', 'Grep'].includes(toolName) && insideDir(base, target)) return allow(input);
+    if (['Read', 'Glob', 'Grep'].includes(toolName) && (insideDir(base, target) || insideDir(LIBRARY_DIR, target))) return allow(input);
+    // 화면 캡처 능력만 있는 팀원(디자이너)은 캡처 스크립트만 실행할 수 있다.
+    if (toolName === 'Bash' && !member.capabilities.includes('code')) {
+      return member.capabilities.includes('shot') && isShotCommand(input?.command)
+        ? allow(input)
+        : { behavior: 'deny', message: `명령 실행은 화면 캡처만 할 수 있습니다: node "${SHOT_SCRIPT}" <주소 또는 파일> <저장할 PNG> [가로] [세로]` };
+    }
     if (['Write', 'Edit', 'MultiEdit'].includes(toolName) && member.capabilities.includes('files') && target && insideDir(base, target)) {
       return allow(input);
     }
@@ -235,7 +258,7 @@ function makeCanUseTool(member, job, base) {
 
 // ---------- 체인(사용자 요청 하나에서 이어지는 팀원 호출들) ----------
 function newChain(roomId) {
-  const chain = { id: randomUUID(), roomId, runs: 0, limitNotified: false, stopped: false, waiters: new Map() };
+  const chain = { id: randomUUID(), roomId, runs: 0, limitNotified: false, stopped: false, waiters: new Map(), calls: 0, tokens: 0, fiveStart: fiveHourPercent() };
   chains.set(chain.id, chain);
   if (chains.size > 200) chains.delete(chains.keys().next().value);
   return chain;
@@ -338,7 +361,11 @@ async function runJob(job) {
     const reply = await ask({
       systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers) }),
       message: prompt,
-      model: o.model || projectModelFor(room.id, member.id) || (delegated ? DELEGATE_MODEL : member.model),
+      model:
+        o.model ||
+        projectModelFor(room.id, member.id) ||
+        (delegated ? DELEGATE_MODEL : member.id === LEADER_ID && room.kind === 'group' ? leaderChatModel() : member.model),
+      effort: o.effort,
       tools: o.noTools ? [] : o.tools || toolsFor(member.capabilities),
       maxTurns: o.maxTurns || (delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
@@ -400,6 +427,8 @@ async function runJob(job) {
     for (const f of job.opts.extraFiles || []) if (!files.has(f.path)) files.set(f.path, f);
 
     const tokens = reply.usage.inputTokens + reply.usage.outputTokens;
+    chain.calls = (chain.calls || 0) + 1;
+    chain.tokens = (chain.tokens || 0) + tokens + (reply.usage.cacheCreationTokens || 0);
     // 이 답에서 다른 팀원을 부르는지 먼저 본다 (부르는 답은 스레드로, 최종 답은 채널로)
     const targets =
       room.kind === 'group' && !chain.stopped && !job.opts.noDelegate
@@ -424,6 +453,10 @@ async function runJob(job) {
         apiEquivalentUsd: reply.costUsd,
         reason: job.reason,
         ...(threadId ? { internal: true } : {}),
+        // 채널에 올라가는 최종 답에는 이 요청 전체의 사용량을 붙인다 (Team AG가 쓴 양만)
+        ...(!threadId && !job.opts.phase
+          ? { usage: { calls: chain.calls, tokens: chain.tokens, fiveStart: chain.fiveStart ?? null, fiveEnd: fiveHourPercent() } }
+          : {}),
         ...(job.opts.phase ? { phase: job.opts.phase } : {}),
       },
     });

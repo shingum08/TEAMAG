@@ -15,7 +15,7 @@ import { ask } from './claude.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { broadcast } from './events.mjs';
 import { ensureRoomDir, insideDir, fileInfo, OUTPUTS_DIR } from './workspace.mjs';
-import { startLeaderTask, runTask, newTaskChain, findMentions, usageBlocked, WORK_DIR } from './orchestrator.mjs';
+import { startLeaderTask, runTask, newTaskChain, findMentions, usageBlocked, fiveHourPercent, WORK_DIR } from './orchestrator.mjs';
 import { reportHtml } from './markdown.mjs';
 
 const LEADER_ID = 'leader';
@@ -112,7 +112,7 @@ function roomContext(roomId) {
 }
 
 function roster(members) {
-  return members.map((m) => `- ${m.id}: ${m.name} (${m.role})`).join('\n');
+  return members.map((m) => `- ${m.id}: ${m.name} (${m.role})${m.perspective ? ` — 관점: ${m.perspective}` : ''}`).join('\n');
 }
 
 // 첨부 파일 목록을 프롬프트용 글로
@@ -122,7 +122,7 @@ function attachmentNote(p) {
   return `\n\n[사용자가 킥오프에 첨부한 파일]\n${list.map((a) => `- ${a.path} (${a.name})`).join('\n')}\nRead 도구로 모두 열어 내용을 확인한 뒤 판단한다. 이미지·PDF도 Read로 볼 수 있다. 파일에서 이미 알 수 있는 것은 다시 묻지 않는다.`;
 }
 
-async function leaderJson(roomId, leader, note, message, { readFiles = false } = {}) {
+async function leaderJson(roomId, leader, note, message, { readFiles = false, effort = 'medium' } = {}) {
   const controller = new AbortController();
   generating.set(roomId, controller);
   // 첨부 파일이 있으면 방 폴더 안의 파일 읽기만 허락한다.
@@ -146,6 +146,7 @@ async function leaderJson(roomId, leader, note, message, { readFiles = false } =
       systemPrompt: buildSystemPrompt(leader, { stageNote: note }),
       message,
       model: leader.model,
+      effort,
       ...fileTools,
       memberId: leader.id,
       memberName: leader.name,
@@ -288,7 +289,7 @@ ${models.map((m) => `- ${m.key}: ${m.desc}, 사용량 ${m.usage}`).join('\n')}${
 
   (async () => {
     try {
-      const { data, reply } = await leaderJson(roomId, leader, note, message, { readFiles: (p.attachments || []).length > 0 });
+      const { data, reply } = await leaderJson(roomId, leader, note, message, { readFiles: (p.attachments || []).length > 0, effort: 'high' });
       const valid = new Set(members.map((m) => m.id));
       const allowed = new Set(models.map((m) => m.key));
       const tasks = (Array.isArray(data.tasks) ? data.tasks : [])
@@ -355,7 +356,13 @@ export function approvePlan(roomId, choices = {}) {
   const allowed = new Set(allowedModels().map((m) => m.key));
   const models = (p.models || []).map((m) => ({ ...m, model: allowed.has(choices[m.memberId]) ? choices[m.memberId] : m.model }));
   const changed = models.filter((m) => m.model !== m.suggested);
-  const next = db.updateProject(roomId, { status: 'running', models, approvedAt: new Date().toISOString(), stage: 'meeting' });
+  const next = db.updateProject(roomId, {
+    status: 'running',
+    models,
+    approvedAt: new Date().toISOString(),
+    stage: 'meeting',
+    usage: { calls: 0, tokens: 0, fiveStart: fiveHourPercent() },
+  });
 
   // 브리프는 방 폴더에도 저장해 팀원이 언제든 열어 볼 수 있게 한다.
   try {
@@ -514,7 +521,18 @@ export const STAGE_LABEL = { meeting: '팀 회의', work: '섹션 작성', feedb
 const commentModel = () => settings.models?.comment || 'sonnet';
 const fileSlug = (t) => String(t || '').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_').slice(0, 40) || '보고서';
 const sectionPath = (t) => `${WORK_DIR}/sections/${t.id}_${fileSlug(t.title)}.md`;
-const COMMENT_OPTS = (phase, chain) => ({ model: commentModel(), noTools: true, maxTurns: 2, internal: true, phase, noTranscript: true, fresh: true, noSession: true, chain });
+const COMMENT_OPTS = (phase, chain) => ({ model: commentModel(), effort: 'low', noTools: true, maxTurns: 2, internal: true, phase, noTranscript: true, fresh: true, noSession: true, chain });
+
+// 이 프로젝트에 Team AG가 쓴 양을 모은다 (호출 수, 토큰)
+function track(roomId, results) {
+  const list = (Array.isArray(results) ? results : [results]).filter(Boolean);
+  if (!list.length) return;
+  const p = db.getProject(roomId);
+  if (!p) return;
+  const calls = (p.usage?.calls || 0) + list.filter((r) => r.message).length;
+  const tokens = (p.usage?.tokens || 0) + list.reduce((a, r) => a + (r.message?.meta?.tokens || 0), 0);
+  db.updateProject(roomId, { usage: { ...(p.usage || {}), calls, tokens } });
+}
 
 function readRoomFile(roomId, rel) {
   const room = db.getRoom(roomId);
@@ -619,6 +637,12 @@ async function stageMeeting(roomId, ctl) {
   const room = db.getRoom(roomId);
   const roomMembers = room.memberIds.map((id) => all[id]).filter(Boolean);
   const owners = [...new Set((p.tasks || []).map((t) => t.owner))].filter((id) => id !== LEADER_ID && all[id]);
+  if (owners.length <= 1) {
+    // 일하는 팀원이 한 명뿐이면 회의는 건너뛴다 (사용량 절약). 브리프만으로 바로 작업.
+    db.updateProject(roomId, { stage: 'work' });
+    emit(roomId);
+    return true;
+  }
   const chain = newTaskChain(roomId, db.getProject(roomId)?.threadId || null);
   const ctx = contextBlock(p);
   postAgent(
@@ -640,6 +664,7 @@ async function stageMeeting(roomId, ctl) {
       );
     }),
   );
+  track(roomId, r1);
   if (ctl.stopped) return false;
   const log = r1.map((r, i) => ({ id: owners[i], text: r.ok ? r.text.trim() : '' })).filter((x) => x.text && x.text !== 'PASS');
 
@@ -662,6 +687,7 @@ async function stageMeeting(roomId, ctl) {
         ),
       ),
     );
+    track(roomId, r2);
     if (ctl.stopped) return false;
     r2.forEach((r, i) => r.ok && r.text.trim() && log.push({ id: askIds[i], text: r.text.trim() }));
   }
@@ -672,8 +698,9 @@ async function stageMeeting(roomId, ctl) {
     roomId,
     LEADER_ID,
     `${ctx}\n\n[회의 기록]\n${transcript}\n\n[회의 정리]\n회의를 마무리한다. 서로 다른 의견은 조율해 결정한다. 25줄 이내 Markdown으로:\n## 결정사항\n## 파트별 작성 지침 (담당자별 1~3줄: 꼭 담을 것, 다른 섹션과 겹치지 않게 할 것)\n## 보고서 전체 톤과 분량\n도구는 쓰지 않는다.`,
-    { noTools: true, maxTurns: 2, internal: true, phase: 'meeting', noTranscript: true, fresh: true, chain },
+    { noTools: true, effort: 'medium', maxTurns: 2, internal: true, phase: 'meeting', noTranscript: true, fresh: true, chain },
   );
+  track(roomId, wrap);
   if (ctl.stopped || !wrap.ok) return false;
   const notes = wrap.text.trim();
   try {
@@ -702,7 +729,7 @@ ${deps.length ? `\n[먼저 끝난 섹션 (Read로 참고)]\n${deps.join('\n')}\n
 - 팀의 결과는 최종 보고서 1개로 합쳐진다. 너는 네 섹션만 쓴다. 다른 섹션 내용은 반복하지 않는다.
 ${canWrite ? `- 섹션은 ${sp} 파일에 Markdown으로 쓴다. 첫 줄은 "## ${t.title}".` : '- 너는 파일을 쓸 수 없다. 섹션 전문을 답변으로 쓴다. 첫 줄은 "## ' + t.title + '".'}
 - 분량: 한국어 2,000~5,000자. 표와 목록으로 핵심만. 근거가 필요한 숫자에는 출처를 단다.
-${t.kind === 'file' ? `- 별도 결과물 파일(디자인 시안·코드 등)은 ${OUTPUTS_DIR} 폴더에 만들고, 섹션에는 그 파일 이름과 핵심 설명(10줄 이내)을 쓴다.\n` : ''}- 웹 조사는 꼭 필요한 만큼만(검색 5회 이내). 스크립트·변환기·미리보기 파일은 만들지 않는다. 임시 파일이 필요하면 ${WORK_DIR}/tmp 에 둔다.
+${t.kind === 'file' ? `- 별도 결과물 파일(디자인 시안·코드 등)은 ${OUTPUTS_DIR} 폴더에 만들고, 섹션에는 그 파일 이름과 핵심 설명(10줄 이내)을 쓴다.\n` : ''}${member.capabilities.includes('shot') ? '- 디자이너 작업 순서(현재 화면 캡처 → 진단 → 스타일 DNA에서 3방향 → 시안 → 마지막에 캡처로 한 번 확인)를 지킨다. 분량 제한은 섹션 글에만 적용된다.\n' : ''}- 웹 조사는 꼭 필요한 만큼만(검색 5회 이내). 스크립트·변환기·미리보기 파일은 만들지 않는다. 임시 파일이 필요하면 ${WORK_DIR}/tmp 에 둔다.
 - 끝나면 ${canWrite ? '답변은 3줄 이내 요약과' : '답변 마지막에'} [완료: ${t.id}] 를 쓴다.`;
 }
 
@@ -729,16 +756,20 @@ async function stageWork(roomId, ctl) {
     const results = await Promise.all(
       wave.map((t) => {
         const member = all[t.owner];
+        const design = member?.capabilities.includes('shot') || t.kind === 'file';
         return runTask(roomId, t.owner, workInstruction(p, t, member), {
           internal: true,
           phase: 'work',
-          maxTurns: member?.capabilities.includes('code') ? 25 : 18,
+          // 디자인·별도 결과물은 깊게 생각하고 캡처로 확인할 여유를 준다
+          effort: design ? 'high' : 'medium',
+          maxTurns: member?.capabilities.includes('code') ? 25 : design ? 30 : 18,
           noTranscript: true,
           fresh: true,
           chain,
         });
       }),
     );
+    track(roomId, results);
     if (ctl.stopped) return false;
     const now = db.getProject(roomId);
     let failed = false;
@@ -796,6 +827,7 @@ async function stageFeedback(roomId, ctl) {
       );
     }),
   );
+  track(roomId, reviews);
   if (ctl.stopped) return false;
   const fb = {};
   reviews.forEach((r, i) => {
@@ -815,10 +847,11 @@ async function stageFeedback(roomId, ctl) {
           roomId,
           id,
           `${contextBlock(p)}\n\n[네 섹션 파일]\n${mine.map((t) => `- ${sectionPath(t)}`).join('\n')}\n\n[받은 피드백]\n${fb[id].join('\n')}\n\n[피드백 반영]\n타당한 피드백만 네 섹션 파일에 반영한다 (Read → Edit). 분량을 늘리지 않는다. 받아들이지 않은 것은 이유를 한 줄로. 답변은 3줄 이내.`,
-          { tools: ['Read', 'Edit', 'Write'], maxTurns: 8, internal: true, phase: 'feedback', noTranscript: true, fresh: true, chain },
+          { tools: ['Read', 'Edit', 'Write'], effort: 'medium', maxTurns: 8, internal: true, phase: 'feedback', noTranscript: true, fresh: true, chain },
         );
       }),
     );
+    track(roomId, fixes);
     if (ctl.stopped) return false;
     if (fixes.some((r) => r.status === 'cancelled')) return false;
   }
@@ -840,8 +873,9 @@ async function stageCompile(roomId, ctl) {
     roomId,
     LEADER_ID,
     `${contextBlock(p)}\n\n[섹션 앞부분]\n${heads}\n\n[최종 정리]\n보고서 맨 앞에 붙일 요약과, 채팅으로 사용자에게 보낼 최종 보고를 쓴다. 섹션 본문은 Team AG가 그대로 이어 붙이므로 다시 쓰지 않는다. 도구는 쓰지 않는다.\n아래 형식을 정확히 지킨다:\n<<<요약>>>\n## 한눈에 보기\n(핵심 결론 3~6개, 사용자가 결정해야 할 것, 다음에 할 일. 30줄 이내)\n<<<보고>>>\n(사용자에게 보낼 최종 보고. 8줄 이내. 결론 먼저. 파일 이름은 쓰지 않는다)`,
-    { noTools: true, maxTurns: 2, internal: true, phase: 'compile', noTranscript: true, fresh: true, chain },
+    { noTools: true, effort: 'medium', maxTurns: 2, internal: true, phase: 'compile', noTranscript: true, fresh: true, chain },
   );
+  track(roomId, r);
   if (ctl.stopped || !r.ok) return false;
   const text = r.text || '';
   const summary = (text.split('<<<요약>>>')[1] || '').split('<<<보고>>>')[0].trim() || '## 한눈에 보기\n(요약 없음)';
@@ -883,7 +917,13 @@ async function stageCompile(roomId, ctl) {
     authorId: LEADER_ID,
     text: `${report}\n\n최종 보고서 1개로 정리했습니다. **HTML**은 브라우저에서 바로 읽고 인쇄(PDF 저장)할 수 있고, **MD**는 앱 안에서 바로 열립니다. 고칠 점은 이 방에 말씀해 주세요.`,
     files,
-    meta: { project: 'final', phase: 'final', model: r.message?.meta?.model, threadRoot: p.threadId || null },
+    meta: {
+      project: 'final',
+      phase: 'final',
+      model: r.message?.meta?.model,
+      threadRoot: p.threadId || null,
+      usage: { ...(db.getProject(roomId)?.usage || {}), fiveEnd: fiveHourPercent() },
+    },
   });
   broadcast('message', msg);
   db.updateProject(roomId, { status: 'reviewed', stage: 'done', finalReport: { md: mdRel, html: htmlRel }, fileTasks: fileOutputs.map((t) => t.id) });
