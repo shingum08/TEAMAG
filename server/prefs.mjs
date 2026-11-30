@@ -1,0 +1,35 @@
+// 사용자가 화면에서 바꾸는 설정 (data/prefs.json). config/settings.json과 달리 GitHub 업데이트와 충돌하지 않는다.
+import fs from 'node:fs';
+import path from 'node:path';
+import { PATHS, ensureFolders } from './paths.mjs';
+
+const FILE = path.join(PATHS.data, 'prefs.json');
+const DEFAULTS = {
+  autoApprove: true, // 명령 실행·폴더 밖 접근을 묻지 않고 실행 (치명적인 명령은 항상 막음)
+  pauseAtFiveHour: 85, // 5시간 사용량이 이 %를 넘으면 새 작업을 멈추고 묻는다 (0 = 끄기)
+};
+let cache = null;
+
+export function getPrefs() {
+  if (!cache) {
+    try {
+      cache = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) };
+    } catch {
+      cache = { ...DEFAULTS };
+    }
+  }
+  return cache;
+}
+
+export function setPrefs(patch = {}) {
+  const next = { ...getPrefs() };
+  if (typeof patch.autoApprove === 'boolean') next.autoApprove = patch.autoApprove;
+  if (patch.pauseAtFiveHour !== undefined) {
+    const n = Math.round(Number(patch.pauseAtFiveHour));
+    if (Number.isFinite(n) && n >= 0 && n <= 100) next.pauseAtFiveHour = n;
+  }
+  ensureFolders();
+  fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
+  cache = next;
+  return next;
+}

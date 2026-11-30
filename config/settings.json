@@ -7,8 +7,8 @@
   },
   "plan": "pro",
   "proMode": {
-    "maxConcurrentMembers": 2,
-    "note": "Pro 모드: 동시에 일하는 팀원 최대 2명. Max로 바꾸면 늘릴 수 있습니다."
+    "maxConcurrentMembers": 6,
+    "note": "동시에 일하는 팀원 최대 수. 사용량 한도 오류가 자주 나면 줄이세요."
   },
   "chat": {
     "maxAgentRunsPerRequest": 10,

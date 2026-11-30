@@ -17,6 +17,7 @@
     approvals: [],
     projects: {}, // roomId → 프로젝트 (킥오프·계획·작업 보드·모델 배정)
     kickDraft: {}, // roomId → { 질문 id: 답변 }
+    openLogs: new Set(), // 펼쳐 둔 팀 회의 기록
     modelDraft: {}, // roomId → { 팀원 id: 모델 }
     status: null,
     attach: {}, // roomId → [{name, path, size, uploading}]
@@ -28,9 +29,11 @@
   const MODEL_LABEL = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable' };
   const PROJECT_STATUS = {
     asking: '킥오프 질문 준비 중', answering: '킥오프 답변 대기', planning: '계획 세우는 중', approval: '승인 대기',
-    running: '진행 중', reviewing: '최종 검수 중', reviewed: '검수 완료', done: '완료', cancelled: '취소됨',
+    running: '진행 중', paused: '멈춤', reviewing: '추가 검수 중', reviewed: '보고서 완성', done: '완료', cancelled: '취소됨',
   };
+  const PHASE_LABEL = { meeting: '회의', work: '섹션 작성', feedback: '상호 피드백', compile: '정리' };
   const TASK_STATUS = { todo: '할 일', doing: '진행 중', done: '완료' };
+  const STAGES = [['meeting', '팀 회의'], ['work', '섹션 작성'], ['feedback', '상호 피드백'], ['compile', '보고서 정리']];
   const CAP_LABEL = { web: '웹', files: '파일', code: '명령(승인)' };
 
   // ---------- 공통 도우미 ----------
@@ -42,6 +45,7 @@
   const room = (id = state.currentRoomId) => state.rooms.find((r) => r.id === id) || null;
   const proj = (id = state.currentRoomId) => state.projects[id] || null;
   const projectActive = (p) => Boolean(p && !['done', 'cancelled', 'none'].includes(p.status));
+  const projectWorking = (p) => Boolean(p && ['asking', 'planning', 'running', 'reviewing'].includes(p.status));
   const roomMembers = (r) => (r ? r.memberIds.map((id) => state.byId[id]).filter(Boolean) : []);
   const sizeText = (n) => (n < 1024 ? `${n}B` : n < 1048576 ? `${(n / 1024).toFixed(1)}KB` : `${(n / 1048576).toFixed(1)}MB`);
   const fileUrl = (roomId, p, download) =>
@@ -348,7 +352,10 @@
   function roomItemHtml(r) {
     const working = activeJobsIn(r.id).length > 0;
     const pending = state.approvals.some((a) => a.roomId === r.id);
-    return `<button class="room-item ${r.id === state.currentRoomId && state.view === 'chat' ? 'active' : ''}" data-room="${esc(r.id)}" type="button">
+    const del = r.kind === 'group' && r.id !== 'team-all'
+      ? `<button class="room-del" data-del-room="${esc(r.id)}" type="button" title="방 삭제" aria-label="${esc(r.name)} 방 삭제"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`
+      : '';
+    return `<div class="room-row">${del}<button class="room-item ${r.id === state.currentRoomId && state.view === 'chat' ? 'active' : ''}" data-room="${esc(r.id)}" type="button">
       ${avatarHtml(r)}
       <div class="info">
         <div class="row1"><span class="name">${esc(r.name)}</span>${r.kind === 'group' ? `<span class="time">${r.memberIds.length}명</span>` : ''}
@@ -358,7 +365,7 @@
           ${working ? '<span class="working-dot" title="작업 중"></span>' : ''}
           ${r.unread ? `<span class="badge">${r.unread > 99 ? '99+' : r.unread}</span>` : ''}</div>
       </div>
-    </button>`;
+    </button></div>`;
   }
 
   function renderRoomList() {
@@ -386,7 +393,10 @@
       ${s.usingApiKey ? '<div class="warn">연결: <b>API 키</b> (구독 아님)</div>' : ''}
       ${sub.fiveHour !== null ? `<div>현재 세션 <b>${sub.fiveHour}%</b></div>${bar(sub.fiveHour, 80)}` : '<div>구독 사용률: 첫 작업 후 표시</div>'}
       ${sub.weekly !== null ? `<div>이번 주 <b class="${sub.weekly >= top ? 'warn' : ''}">${sub.weekly}%</b></div>${bar(sub.weekly, top)}` : ''}
-      <div>동시 작업 <b>${s.concurrency.running}/${s.concurrency.limit}</b>${s.concurrency.waiting ? ` · 대기 ${s.concurrency.waiting}` : ''} · 오늘 ${s.usage.today.calls}회</div>`;
+      <div>동시 작업 <b>${s.concurrency.running}/${s.concurrency.limit}</b>${s.concurrency.waiting ? ` · 대기 ${s.concurrency.waiting}` : ''} · 오늘 ${s.usage.today.calls}회</div>
+      <label class="pref"><input type="checkbox" data-pref="autoApprove" ${s.prefs?.autoApprove ? 'checked' : ''}> 명령 실행 자동 승인</label>
+      <label class="pref">5시간 사용량
+        <select data-pref="pauseAtFiveHour">${[0, 70, 80, 85, 90, 95].map((v) => `<option value="${v}" ${Number(s.prefs?.pauseAtFiveHour) === v ? 'selected' : ''}>${v ? `${v}% 넘으면 멈춤` : '멈추지 않음'}</option>`).join('')}</select></label>`;
     checkUsageAlerts(sub, s.alerts || {});
   }
 
@@ -495,7 +505,7 @@
         ${r.kind === 'group' ? `<button class="tab ${state.tab === 'project' ? 'active' : ''}" data-tab="project" type="button">프로젝트${projectActive(p) ? '<span class="tab-dot"></span>' : ''}</button>` : ''}
       </div>
       <div class="head-actions">
-        ${running || ['asking', 'planning'].includes(p?.status) ? `<button class="btn stop" data-stop type="button">작업 중단${running ? ` (${running})` : ''}</button>` : ''}
+        ${running || projectWorking(p) ? `<button class="btn stop" data-stop type="button">작업 중단${running ? ` (${running})` : ''}</button>` : ''}
         ${r.kind === 'group' && !projectActive(p) ? '<button class="btn primary" data-kickoff type="button" title="각 파트가 질문하고, 팀장이 계획과 모델 배정을 짠 뒤 승인받고 시작합니다">킥오프</button>' : ''}
         ${r.kind === 'group' ? '<button class="btn" data-manage type="button">방 설정</button>' : '<button class="btn" data-reset type="button" title="이 팀원이 이전 대화를 잊고 새로 시작합니다">새 대화</button>'}
       </div>`;
@@ -515,9 +525,10 @@
     const ext = (baseName(f.path).split('.').pop() || '').toLowerCase();
     const cls = isImage(f.path) ? 'img' : ['html', 'htm'].includes(ext) ? 'html' : ext === 'md' ? 'md' : ext === 'csv' ? 'csv' : ext === 'pdf' ? 'pdf' : ['js', 'mjs', 'ts', 'py', 'json', 'css'].includes(ext) ? 'code' : '';
     const name = f.name || baseName(f.path);
-    return `<a class="file-card" href="${fileUrl(roomId, f.path)}" target="_blank" rel="noopener" title="${esc(f.path)}">
+    const mdAttr = ext === 'md' ? ` data-md-view="${esc(f.path)}" data-md-room="${esc(roomId)}"` : '';
+    return `<a class="file-card" href="${fileUrl(roomId, f.path)}" target="_blank" rel="noopener" title="${esc(f.path)}"${mdAttr}>
       <span class="ext ${cls}">${esc(ext.toUpperCase().slice(0, 4) || 'FILE')}</span>
-      <span class="txt"><div class="fn">${esc(name)}</div><div class="fs">${f.size !== undefined ? sizeText(f.size) : ''}${ext === 'html' ? ' · 누르면 화면으로 열림' : ''}</div></span>
+      <span class="txt"><div class="fn">${esc(name)}</div><div class="fs">${f.size !== undefined ? sizeText(f.size) : ''}${ext === 'html' ? ' · 브라우저로 열림' : ext === 'md' ? ' · 앱에서 바로 읽기' : ''}</div></span>
     </a>`;
   }
 
@@ -579,7 +590,32 @@
       return;
     }
     let html = state.hasMore[state.currentRoomId] ? '<button class="btn small load-more" data-more type="button">이전 메시지 더 보기</button>' : '';
-    list.forEach((m, i) => { html += messageHtml(m, list[i - 1]); });
+    // 팀원끼리 주고받은 내부 메시지(회의·작성·피드백)는 "팀 회의 기록"으로 접는다.
+    let i = 0;
+    while (i < list.length) {
+      const m = list[i];
+      if (m.meta?.internal) {
+        const grp = [];
+        while (i < list.length && list[i].meta?.internal) grp.push(list[i++]);
+        const key = `${grp[0].id}`;
+        const open = state.openLogs.has(key);
+        const names = [...new Set(grp.map((x) => state.byId[x.authorId]?.name).filter(Boolean))];
+        const phases = [...new Set(grp.map((x) => PHASE_LABEL[x.meta?.phase]).filter(Boolean))];
+        html += `<div class="team-log ${open ? 'open' : ''}">
+          <button class="team-log-head" data-log="${key}" type="button" aria-expanded="${open}">
+            <span class="tl-stack">${names.slice(0, 5).map((n) => avatarHtml(state.members.find((x) => x.name === n) || { name: n }, 'sm')).join('')}</span>
+            <span><b>팀 회의 기록</b> · ${grp.length}개${phases.length ? ` · ${esc(phases.join(', '))}` : ''}</span>
+            <span class="muted">${esc(names.join(', '))}</span><span class="tl-caret">${open ? '접기' : '펼치기'}</span>
+          </button>
+          ${open ? `<div class="team-log-body">${grp.map((x, k) => messageHtml(x, k ? grp[k - 1] : { authorKind: '-', createdAt: x.createdAt })).join('')}</div>` : ''}
+        </div>`;
+        continue;
+      }
+      const prev = list[i - 1];
+      // 접힌 기록 바로 다음 메시지는 새 묶음으로 보이게 (작성자 이름 표시)
+      html += messageHtml(m, prev?.meta?.internal ? { authorKind: '-', createdAt: prev.createdAt } : prev);
+      i += 1;
+    }
     box.innerHTML = html;
     if (scroll === 'bottom' || (scroll === 'stick' && nearBottom)) box.scrollTop = box.scrollHeight;
     else if (scroll === 'keep-top') box.scrollTop = box.scrollHeight - prevHeight;
@@ -691,7 +727,7 @@
       <div class="sec-title">작업 보드 · ${(p.tasks || []).length}개</div>
       <ol class="task-list">${(p.tasks || []).map((t) => `<li><span class="tid">${esc(t.id)}</span><div><b>${esc(t.title)}</b>
         <div class="muted">${esc(memberOf(t.owner).name)} · ${esc(t.deliverable || '')}${t.dependsOn?.length ? ` · 선행 ${esc(t.dependsOn.join(', '))}` : ''}</div></div></li>`).join('')}</ol>
-      <div class="sec-title">팀원별 모델 <span class="muted">팀장이 난이도와 중요도를 보고 골랐습니다. 바꿀 수 있어요.</span></div>
+      <div class="sec-title">팀원별 모델 <span class="muted">팀장이 난이도와 중요도를 보고 골랐습니다. 바꿀 수 있어요. 회의 코멘트와 상호 피드백은 사용량을 아끼려고 Sonnet으로 짧게 합니다.</span></div>
       <div class="model-rows">${(p.models || []).map((m) => {
         const who = memberOf(m.memberId);
         const cur = draft[m.memberId] || m.model;
@@ -706,23 +742,31 @@
       <p class="muted small">${usageNow ? `지금 사용량: ${esc(usageNow)} · ` : ''}Opus${hasFable ? '와 Fable' : ''}이 많을수록 사용량이 커집니다.${hasFable ? '' : ' Fable은 설정의 plan을 "max"로 바꾸면 고를 수 있습니다.'}</p>
       <div class="replan hidden" id="replanBox"><textarea id="replanText" rows="2" placeholder="어떻게 고칠지 적어 주세요. 예: 디자인 시안은 2개만, 법률 검토는 빼 주세요"></textarea>
         <button class="btn" data-replan-send type="button">이대로 다시 짜기</button></div>
-      <div class="pcard-foot"><button class="btn" data-replan-toggle type="button">계획 수정 요청</button><button class="btn primary" data-approve-plan type="button">승인하고 시작</button></div>
+      <div class="pcard-foot"><button class="btn" data-replan-toggle type="button">계획 수정 요청</button><button class="btn primary" data-approve-plan type="button">승인하고 팀에 맡기기</button></div>
     </div>`;
   }
 
   function progressBarHtml(p) {
     const tasks = p.tasks || [];
     const done = tasks.filter((t) => t.status === 'done').length;
-    const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
+    const stageIdx = p.stage === 'done' ? STAGES.length : Math.max(0, STAGES.findIndex(([k]) => k === p.stage));
+    const steps = STAGES.map(([k, label], i) => {
+      const cls = i < stageIdx ? 'done' : i === stageIdx && p.status === 'running' ? 'now' : i === stageIdx && p.status === 'paused' ? 'paused' : '';
+      const extra = k === 'work' && tasks.length ? ` ${done}/${tasks.length}` : '';
+      return `<span class="step ${cls}">${i === stageIdx && p.status === 'running' ? '<span class="dots"><i></i><i></i><i></i></span>' : ''}${esc(label)}${extra}</span>`;
+    }).join('<span class="step-sep">›</span>');
+    const report = p.finalReport;
     return `<div class="pcard bar">
       <b class="pb-title">${esc(p.title)}</b>
-      <span class="prog"><i style="width:${pct}%"></i></span><span class="muted">${done}/${tasks.length} 완료</span>
-      ${p.status === 'reviewing' ? '<span class="dots"><i></i><i></i><i></i></span><span>팀장이 최종 검수 중</span>' : ''}
-      ${p.status === 'reviewed' ? '<span class="ok-chip">검수 완료</span>' : ''}
+      <span class="steps">${steps}</span>
+      ${p.status === 'paused' ? `<span class="paused-chip" title="${esc(p.pausedReason || '')}">멈춤${p.pausedReason ? ` · ${esc(p.pausedReason)}` : ''}</span>` : ''}
+      ${p.status === 'reviewing' ? '<span class="dots"><i></i><i></i><i></i></span><span>팀장이 추가 검수 중</span>' : ''}
+      ${p.status === 'reviewed' ? '<span class="ok-chip">보고서 완성</span>' : ''}
       <span class="spacer"></span>
       <button class="btn small" data-tab="project" type="button">보드</button>
-      ${p.status === 'running' ? '<button class="btn small primary" data-review type="button" title="모든 결과물을 팀장이 한 번 검수합니다">최종 검수</button>' : ''}
-      ${p.status === 'reviewed' ? '<button class="btn small" data-review type="button">다시 검수</button><button class="btn small primary" data-finish type="button">프로젝트 마치기</button>' : ''}
+      ${p.status === 'paused' ? '<button class="btn small primary" data-resume type="button">이어서 진행</button>' : ''}
+      ${report ? `<a class="btn small" href="${fileUrl(p.roomId, report.html)}" target="_blank" rel="noopener">보고서 열기</a>` : ''}
+      ${p.status === 'reviewed' ? '<button class="btn small" data-review type="button" title="팀장이 최종 보고서를 한 번 더 검수합니다">추가 검수</button><button class="btn small primary" data-finish type="button">프로젝트 마치기</button>' : ''}
     </div>`;
   }
 
@@ -774,7 +818,9 @@
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;margin-right:4px"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>파일 첨부</button>
           <span class="muted small">여기로 끌어다 놓거나 Ctrl+V로 붙여 넣어도 됩니다 · 최대 10개, 각 25MB</span>
         </div>
-        <p class="note">1) 이 방 팀원 중 필요한 파트가 질문합니다 → 2) 한 번에 답하면 팀장이 브리프·작업 보드·팀원별 모델(난이도·중요도 판단)을 짭니다 → 3) 승인하시면 시작하고, 검수는 마지막에 한 번만 합니다.</p>
+        <label class="pref big"><input type="checkbox" id="kickSkipQ" checked> 질문 없이 팀장 판단으로 진행 <span class="muted">(끄면 각 파트가 먼저 질문합니다)</span></label>
+        <label class="pref big"><input type="checkbox" id="kickAuto"> 계획도 자동 승인 <span class="muted">(팀장이 고른 모델 그대로 바로 시작)</span></label>
+        <p class="note">승인 후에는 팀이 알아서 진행합니다: 팀 회의 → 각자 섹션 작성 → 상호 피드백 1회 → 팀장이 보고서 1개로 정리. 사장님께는 최종 보고만 보이고, 과정은 "팀 회의 기록"으로 접혀 있습니다.</p>
         <p class="note">참여 팀원: ${esc(roomMembers(r).map((m) => m.name).join(', '))}</p>
         <div class="actions"><button class="btn" data-close-modal type="button">취소</button><button class="btn primary" data-kick-start type="button">킥오프 시작</button></div>
       </div></div>`;
@@ -833,6 +879,8 @@
           const data = await post(`/api/rooms/${encodeURIComponent(r.id)}/project/kickoff`, {
             goal,
             attachments: files.map((a) => ({ name: a.name, path: a.path })),
+            skipQuestions: $('kickSkipQ').checked,
+            autoApprove: $('kickAuto').checked,
           });
           state.projects[r.id] = data.project;
           state.attach[r.id] = []; // 입력창에서 가져온 첨부는 킥오프로 보냈다
@@ -844,6 +892,22 @@
       }
     };
     setTimeout(() => $('kickGoal')?.focus(), 30);
+  }
+
+  async function openMdViewer(roomId, rel) {
+    const root = $('modalRoot');
+    root.innerHTML = `<div class="modal-bg" data-close-modal><div class="modal md-viewer" role="dialog" aria-modal="true">
+      <div class="mdv-head"><b>${esc(baseName(rel))}</b><span class="spacer"></span>
+        <a class="btn small" href="${fileUrl(roomId, rel, true)}">내려받기</a><button class="btn small" data-close-modal type="button">닫기</button></div>
+      <div class="mdv-body md" id="mdvBody">불러오는 중…</div></div></div>`;
+    root.onclick = (ev) => { if (ev.target.matches('[data-close-modal]')) { root.innerHTML = ''; root.onclick = null; } };
+    try {
+      const res = await fetch(fileUrl(roomId, rel));
+      if (!res.ok) throw new Error('파일을 열 수 없습니다.');
+      $('mdvBody').innerHTML = md(await res.text());
+    } catch (err) {
+      $('mdvBody').textContent = err.message;
+    }
   }
 
   async function projectPost(step, body) {
@@ -867,7 +931,17 @@
       ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
     }
   });
-  document.addEventListener('change', (e) => {
+  document.addEventListener('change', async (e) => {
+    const pref = e.target.closest?.('[data-pref]');
+    if (pref) {
+      const key = pref.dataset.pref;
+      const value = pref.type === 'checkbox' ? pref.checked : Number(pref.value);
+      try {
+        await post('/api/prefs', { [key]: value });
+        if (key === 'autoApprove') toast(value ? '명령 실행을 자동 승인합니다. 위험한 명령은 계속 막습니다.' : '명령 실행 전에 승인을 받습니다.');
+      } catch (err) { toast(err.message); }
+      return;
+    }
     const sel = e.target.closest?.('[data-model-for]');
     if (sel) {
       const id = state.currentRoomId;
@@ -1137,6 +1211,32 @@
       return;
     }
     if (t.closest('[data-kickoff]')) return openKickoffModal();
+    const mdLink = t.closest('[data-md-view]');
+    if (mdLink && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      return openMdViewer(mdLink.dataset.mdRoom, mdLink.dataset.mdView);
+    }
+    const logBtn = t.closest('[data-log]');
+    if (logBtn) {
+      const k = logBtn.dataset.log;
+      if (state.openLogs.has(k)) state.openLogs.delete(k); else state.openLogs.add(k);
+      return renderMessages('keep');
+    }
+    const delRoom = t.closest('[data-del-room]');
+    if (delRoom) {
+      const target = room(delRoom.dataset.delRoom);
+      if (!target || !confirm(`"${target.name}" 방을 삭제할까요?\n대화 기록이 지워집니다. 방 폴더의 파일은 그대로 남습니다.`)) return;
+      try {
+        await post(`/api/rooms/${encodeURIComponent(target.id)}/delete`);
+        if (state.currentRoomId === target.id) state.currentRoomId = 'team-all';
+        await bootstrap();
+      } catch (err) { toast(err.message); }
+      return;
+    }
+    if (t.closest('[data-resume]')) {
+      try { await projectPost('resume'); } catch (err) { toast(err.message); }
+      return;
+    }
     const opt = t.closest('[data-kq-opt]');
     if (opt) {
       const ta = document.querySelector(`[data-kq="${CSS.escape(opt.dataset.kqOpt)}"]`);

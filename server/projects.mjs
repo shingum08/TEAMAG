@@ -1,17 +1,22 @@
 // 단체방 프로젝트 진행 (2단계: 팀으로 일하기)
-// 1) 킥오프: 팀장이 각 파트가 물어야 할 질문을 모은다 → 사용자가 한 번에 답한다
-// 2) 계획: 팀장이 브리프·작업 보드·팀원별 모델(난이도·중요도 판단)을 짠다
-// 3) 승인: 사용자가 모델 배정을 확인·수정하고 승인해야 일이 시작된다
-// 4) 진행: 팀원은 승인된 모델로 일하고, 끝낸 작업은 [완료: T번호]로 보드에 반영된다
-// 5) 최종 검수: 중간 검토 없이 마지막에 팀장이 한 번 검수한다
+// 1) 킥오프: (선택) 팀장이 각 파트 질문을 모은다. 기본은 질문 없이 팀장 판단으로 바로 계획
+// 2) 계획: 팀장이 브리프·작업 보드(=최종 보고서의 섹션)·팀원별 모델(난이도·중요도 판단)을 짠다
+// 3) 승인: 사용자가 모델 배정을 확인·수정하고 승인해야 시작된다 (킥오프에서 자동 승인을 고를 수 있다)
+// 4) 진행 (사용자 개입 없이 팀이 알아서):
+//    회의 — 담당 팀원이 짧게 코멘트·서로 요청(@멘션) → 요청받은 팀원 답변 → 팀장이 결정사항 정리
+//    작성 — 담당자가 각자 섹션 파일만 쓴다 (동시에, 선행 작업 순서대로)
+//    상호 피드백 — 서로의 섹션에 꼭 필요한 지적만 1회 → 담당자가 반영
+//    취합 — 팀장이 요약만 쓰고 Team AG가 섹션을 이어 붙여 최종 보고서 1개(.md + .html)로 만든다
+// 5) 사용자에게는 최종 보고 메시지 하나와 보고서 파일만 보인다 (회의·작성 과정은 접힌 기록)
 import fs from 'node:fs';
 import path from 'node:path';
 import * as db from './db.mjs';
 import { ask } from './claude.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { broadcast } from './events.mjs';
-import { ensureRoomDir, insideDir } from './workspace.mjs';
-import { startLeaderTask } from './orchestrator.mjs';
+import { ensureRoomDir, insideDir, fileInfo, OUTPUTS_DIR } from './workspace.mjs';
+import { startLeaderTask, runTask, newTaskChain, findMentions, usageBlocked, WORK_DIR } from './orchestrator.mjs';
+import { reportHtml } from './markdown.mjs';
 
 const LEADER_ID = 'leader';
 export const BRIEF_FILE = '프로젝트_브리프.md';
@@ -151,19 +156,24 @@ async function leaderJson(roomId, leader, note, message, { readFiles = false } =
 }
 
 // ---------- 1) 킥오프 ----------
-export function startKickoff(roomId, goalText, attachments = []) {
+export function startKickoff(roomId, goalText, attachments = [], { skipQuestions = true, autoApprove = false } = {}) {
   const goal = str(goalText, 4000);
   if (!goal) throw httpError(400, '프로젝트 목표를 적어 주세요.');
   const { leader, members } = roomContext(roomId);
   const cur = db.getProject(roomId);
   if (cur && ['asking', 'planning', 'reviewing'].includes(cur.status)) throw httpError(409, '팀장이 이미 정리 중입니다. 잠시 기다려 주세요.');
-  if (cur && cur.status === 'running') throw httpError(409, '진행 중인 프로젝트가 있습니다. 먼저 마치거나 최종 검수를 진행해 주세요.');
+  if (cur && ['running', 'paused'].includes(cur.status)) throw httpError(409, '진행 중인 프로젝트가 있습니다. 먼저 마쳐 주세요.');
 
   db.startProject(roomId, { title: goal.slice(0, 30), goal });
-  const started = db.updateProject(roomId, { attachments });
+  const started = db.updateProject(roomId, { attachments, autoApprovePlan: Boolean(autoApprove), skipQuestions: Boolean(skipQuestions) });
   const kmsg = db.addMessage({ roomId, authorKind: 'user', text: `[킥오프] ${goal}`, attachments });
   broadcast('message', kmsg);
   emit(roomId);
+  if (skipQuestions) {
+    // 질문 없이 팀장 판단으로 바로 계획을 세운다.
+    db.updateProject(roomId, { questions: [], answers: {} });
+    return makePlan(roomId);
+  }
 
   const note = [
     '[킥오프 회의]',
@@ -250,21 +260,27 @@ function makePlan(roomId, feedback) {
   const prev = feedback
     ? `\n\n[이전 계획]\nbrief 앞부분: ${String(p.brief || '').slice(0, 1500)}\ntasks: ${JSON.stringify(p.tasks || [])}\nmodels: ${JSON.stringify((p.models || []).map(({ memberId, model }) => ({ memberId, model })))}\n\n[사용자 수정 요청]\n${feedback}\n이 요청을 반영해 계획 전체를 다시 낸다.`
     : '';
-  const note = '[킥오프 결과로 계획 세우기]\n지금은 킥오프 답변을 받아 실행 계획을 세우는 단계다. 이 계획은 사용자 승인 후 그대로 실행된다.';
-  const message = `[프로젝트 목표]\n${p.goal}${attachmentNote(p)}\n\n[킥오프 질문과 사용자 답변]\n${qa}\n\n[이 방 팀원]\n${roster(members)}\n\n[고를 수 있는 모델]
+  const note = '[킥오프 결과로 계획 세우기]\n지금은 실행 계획을 세우는 단계다. 승인되면 팀이 사용자 개입 없이 회의 → 섹션 작성 → 상호 피드백 → 보고서 1개 취합 순서로 진행한다.';
+  const qaBlock = qa
+    ? `[킥오프 질문과 사용자 답변]\n${qa}`
+    : '[킥오프 질문 없음]\n사용자는 질문 없이 팀장 판단으로 진행하길 원한다. 목표와 첨부로 판단하고, 정해지지 않은 것은 합리적으로 가정해 브리프에 "(가정)"으로 표시한다.';
+  const message = `[프로젝트 목표]\n${p.goal}${attachmentNote(p)}\n\n${qaBlock}\n\n[이 방 팀원]\n${roster(members)}\n\n[고를 수 있는 모델]
 ${models.map((m) => `- ${m.key}: ${m.desc}, 사용량 ${m.usage}`).join('\n')}${prev}
 
 [할 일]
 1. brief: 모든 팀원이 따를 프로젝트 브리프(Markdown). 목표, 대상, 결과물과 형식, 톤·스타일, 반드시 지킬 것, 하지 말 것, 마감, 결정사항을 담는다. 사용자가 비워 둔 항목은 기본값으로 정하고 "(기본값)"이라고 표시한다. 첨부 파일이 있으면 "참고 자료" 항목에 파일 경로와 핵심 내용을 적는다.
-2. tasks: 작업 보드. 작업 3~8개. 각 작업은 담당 1명(owner, 팀원 id), 결과물(deliverable: 형식과 파일 이름), 완료 기준(done), 선행 작업(dependsOn). 꼭 필요한 팀원만 쓴다. 마지막 작업은 팀장의 결과 취합이다.
-3. models: 팀장(leader)과 작업을 맡은 팀원 각각의 업무 난이도(1~5)와 중요도(1~5)를 판단해 모델을 고른다.
-   - 난이도와 중요도가 모두 3 이하면 sonnet.
-   - 어느 하나라도 4 이상이거나, 결과물의 최종 품질을 좌우하는 역할이면 opus.${hasFable ? '\n   - 난이도 5이면서 중요도 5이고 opus로도 부족할 때만 fable.' : ''}
-   - 사용자가 사용량 절약을 우선한다고 답했으면 한 단계씩 낮춘다.
+2. tasks: 작업 보드. 결과는 최종 보고서 1개로 합쳐지므로, 작업은 대부분 그 보고서의 "섹션"이다.
+   - 작업 2~6개. 각 작업은 담당 1명(owner, 팀원 id), 섹션 제목(title), 담을 내용(deliverable), 완료 기준(done), 선행 작업(dependsOn).
+   - kind: 보고서 섹션이면 "section", 디자인 시안(HTML)·코드처럼 별도 파일이 꼭 필요하면 "file".
+   - 꼭 필요한 팀원만 쓴다. 같은 팀원에게 작업을 둘 이상 주지 말고 하나로 합친다. "취합" 작업은 넣지 않는다 (자동으로 한다).
+3. models: 팀장(leader)과 작업을 맡은 팀원 각각의 업무 난이도(1~5)와 중요도(1~5)를 판단해 모델을 고른다. 사용량이 한정돼 있으니 아껴 쓴다.
+   - 기본은 sonnet. 문서 작성·조사·정리는 sonnet으로 충분하다.
+   - opus는 팀장(회의 정리·최종 요약)과, 난이도 5이거나 결과 품질을 결정적으로 좌우하는 팀원 1명까지만.${hasFable ? '\n   - fable은 난이도 5이면서 중요도 5이고 opus로도 부족할 때만.' : ''}
+   - 사용자가 사용량 절약을 우선한다고 했으면 전원 sonnet.
    - reason에 판단 근거를 한 줄로 쓴다.
 4. message: 사용자에게 할 3줄 이내 요약 (누가 무엇을 하는지, 모델 배정의 핵심).
 설명 없이 JSON만 출력한다:
-{"title":"프로젝트 이름","brief":"# 제목\\n...","tasks":[{"id":"T1","title":"작업","owner":"팀원 id","deliverable":"결과물","done":"완료 기준","dependsOn":[]}],"models":[{"memberId":"leader","difficulty":3,"importance":5,"model":"opus","reason":"근거"}],"message":"요약"}`;
+{"title":"프로젝트 이름","brief":"# 제목\\n...","tasks":[{"id":"T1","title":"섹션 제목","owner":"팀원 id","kind":"section","deliverable":"담을 내용","done":"완료 기준","dependsOn":[]}],"models":[{"memberId":"leader","difficulty":3,"importance":5,"model":"opus","reason":"근거"}],"message":"요약"}`;
 
   (async () => {
     try {
@@ -273,11 +289,12 @@ ${models.map((m) => `- ${m.key}: ${m.desc}, 사용량 ${m.usage}`).join('\n')}${
       const allowed = new Set(models.map((m) => m.key));
       const tasks = (Array.isArray(data.tasks) ? data.tasks : [])
         .filter((t) => t && valid.has(t.owner) && str(t.title, 200))
-        .slice(0, 10)
+        .slice(0, 8)
         .map((t, i) => ({
           id: /^T\d+$/.test(String(t.id)) ? String(t.id) : `T${i + 1}`,
           title: str(t.title, 200),
           owner: t.owner,
+          kind: t.kind === 'file' ? 'file' : 'section',
           deliverable: str(t.deliverable, 300),
           done: str(t.done, 300),
           dependsOn: (Array.isArray(t.dependsOn) ? t.dependsOn : []).map(String).slice(0, 6),
@@ -288,7 +305,7 @@ ${models.map((m) => `- ${m.key}: ${m.desc}, 사용량 ${m.usage}`).join('\n')}${
       const given = Object.fromEntries((Array.isArray(data.models) ? data.models : []).filter((m) => m && valid.has(m.memberId)).map((m) => [m.memberId, m]));
       const plan = needed.map((id) => {
         const g = given[id] || {};
-        const key = allowed.has(g.model) ? g.model : g.model === 'fable' ? 'opus' : defaultKey(all[id]);
+        const key = allowed.has(g.model) ? g.model : g.model === 'fable' ? 'opus' : id === LEADER_ID ? defaultKey(all[id]) : 'sonnet';
         return {
           memberId: id,
           difficulty: clamp(g.difficulty || 3, 1, 5),
@@ -305,12 +322,18 @@ ${models.map((m) => `- ${m.key}: ${m.desc}, 사용량 ${m.usage}`).join('\n')}${
         tasks,
         models: plan,
       });
+      const autoGo = db.getProject(roomId)?.autoApprovePlan;
       postAgent(
         roomId,
         LEADER_ID,
-        `${str(data.message, 800) || '계획을 세웠습니다.'}\n\n아래 카드에서 작업 보드와 팀원별 모델 배정을 확인해 주세요. 모델은 바꿀 수 있고, 승인하시면 바로 시작합니다.`,
+        `${str(data.message, 800) || '계획을 세웠습니다.'}\n\n${autoGo ? '킥오프에서 자동 승인을 고르셔서 바로 시작합니다. 최종 보고서가 나오면 알려 드릴게요.' : '아래 카드에서 작업 보드와 팀원별 모델 배정을 확인해 주세요. 모델은 바꿀 수 있고, 승인하시면 팀이 회의부터 보고서까지 알아서 진행합니다.'}`,
         { project: 'plan', model: reply.model, durationMs: reply.durationMs, tokens: reply.usage.inputTokens + reply.usage.outputTokens },
       );
+      if (autoGo) {
+        emit(roomId);
+        approvePlan(roomId, {});
+        return;
+      }
     } catch (err) {
       db.updateProject(roomId, { status: feedback ? 'approval' : 'answering' });
       if (!/중단/.test(String(err.message))) postSystem(roomId, `계획을 세우지 못했습니다. ${err.message}`, { error: true });
@@ -328,7 +351,7 @@ export function approvePlan(roomId, choices = {}) {
   const allowed = new Set(allowedModels().map((m) => m.key));
   const models = (p.models || []).map((m) => ({ ...m, model: allowed.has(choices[m.memberId]) ? choices[m.memberId] : m.model }));
   const changed = models.filter((m) => m.model !== m.suggested);
-  const next = db.updateProject(roomId, { status: 'running', models, approvedAt: new Date().toISOString() });
+  const next = db.updateProject(roomId, { status: 'running', models, approvedAt: new Date().toISOString(), stage: 'meeting' });
 
   // 브리프는 방 폴더에도 저장해 팀원이 언제든 열어 볼 수 있게 한다.
   try {
@@ -339,27 +362,17 @@ export function approvePlan(roomId, choices = {}) {
 
   const summary = models.map((m) => `${all[m.memberId]?.name || m.memberId} ${MODEL_INFO[m.model]?.label || m.model}`).join(', ');
   postUser(roomId, `[계획 승인] 모델 배정: ${summary}${changed.length ? ` (직접 바꾼 것: ${changed.map((m) => all[m.memberId]?.name).join(', ')})` : ''}`);
+  db.updateProject(roomId, { stage: 'meeting' });
   emit(roomId);
-
-  startLeaderTask(roomId, {
-    reason: 'project_start',
-    maxRuns: Math.min(30, Math.max(settings.chat?.maxAgentRunsPerRequest || 10, (next.tasks || []).length * 2 + 4)),
-    instruction: `[프로젝트 시작]
-사용자가 킥오프 계획과 모델 배정을 승인했다. 작업 보드 순서대로 시작하라.
-- 선행 작업이 없는 작업의 담당 팀원을 @멘션해 맡긴다. 여러 명이면 한 번에 부른다.
-- 맡길 때는 목표, 결과물 형식과 파일 이름, 완료 기준, 참고할 것(브리프 파일 ${BRIEF_FILE}, 선행 결과물), 하지 말 것을 구체적으로 쓴다.
-- 팀원 결과가 돌아오면 다음 작업을 맡긴다. 네가 맡은 작업은 직접 한다.
-- 중간 검토는 하지 않는다. 검수는 모든 작업이 끝난 뒤 사용자가 요청하면 한 번만 한다.
-- 모든 작업이 끝나면 결과 파일 목록과 요약을 보고하고, 사용자에게 "최종 검수"를 눌러 달라고 안내한다.`,
-  });
-  return next;
+  runPipeline(roomId);
+  return db.getProject(roomId);
 }
 
 // ---------- 4) 진행 중 ----------
 // 팀원이 이번 프로젝트에서 쓸 모델 (승인된 배정이 있을 때만)
 export function projectModelFor(roomId, memberId) {
   const p = db.getProject(roomId);
-  if (!p || !['running', 'reviewing', 'reviewed'].includes(p.status)) return null;
+  if (!p || !['running', 'paused', 'reviewing', 'reviewed'].includes(p.status)) return null;
   const m = (p.models || []).find((x) => x.memberId === memberId);
   return m ? modelId(m.model) : null;
 }
@@ -369,7 +382,7 @@ const STATUS_LABEL = { todo: '할 일', doing: '진행 중', done: '완료' };
 // 팀원 시스템 프롬프트에 붙일 프로젝트 안내
 export function projectNote(roomId, memberId) {
   const p = db.getProject(roomId);
-  if (!p || !['running', 'reviewing', 'reviewed'].includes(p.status)) return '';
+  if (!p || !['running', 'paused', 'reviewing', 'reviewed'].includes(p.status)) return '';
   const all = people();
   const mine = (p.models || []).find((x) => x.memberId === memberId);
   const brief = String(p.brief || '');
@@ -385,9 +398,11 @@ export function projectNote(roomId, memberId) {
         `- ${t.id} [${STATUS_LABEL[t.status] || t.status}] ${t.title} · 담당 ${all[t.owner]?.name || t.owner} · 결과물: ${t.deliverable || '-'} · 완료 기준: ${t.done || '-'}${t.dependsOn?.length ? ` · 선행: ${t.dependsOn.join(', ')}` : ''}`,
     ),
     '',
-    '[작업 보드 규칙]',
-    '- 네 작업을 끝내면 답변 마지막 줄에 [완료: T번호] 를 적는다. 여러 개면 [완료: T1, T2]. 시작만 했으면 [진행: T번호].',
-    '- 중간 검토를 요청하지 않는다. 검수는 최종 단계에서 팀장이 한 번 한다.',
+    '[진행 방식]',
+    '- 결과는 최종 보고서 1개로 합쳐진다. 섹션 초안은 work/sections 폴더에 있다.',
+    '- 네 작업을 끝내면 답변 마지막 줄에 [완료: T번호] 를 적는다.',
+    ...(p.meetingNotes ? ['', '[회의 결정사항]', String(p.meetingNotes).slice(0, 2500)] : []),
+    ...(p.finalReport ? [`- 최종 보고서: ${p.finalReport.md}`] : []),
   ];
   if (mine) lines.push(`- 이번 프로젝트에서 너의 난이도 ${mine.difficulty}/5, 중요도 ${mine.importance}/5로 판단되어 ${MODEL_INFO[mine.model]?.label || mine.model} 모델로 일한다.`);
   return lines.join('\n');
@@ -396,7 +411,7 @@ export function projectNote(roomId, memberId) {
 // 답변 속 [완료: T1] [진행: T2] 표시를 작업 보드에 반영한다.
 export function applyTaskMarkers(roomId, text) {
   const p = db.getProject(roomId);
-  if (!p || !['running', 'reviewing', 'reviewed'].includes(p.status) || !p.tasks?.length) return;
+  if (!p || !['running', 'paused', 'reviewing', 'reviewed'].includes(p.status) || !p.tasks?.length) return;
   const re = /\[(완료|진행)\s*:?\s*((?:T\d+[\s,·]*)+)\]/g;
   let changed = false;
   const tasks = p.tasks.map((t) => ({ ...t }));
@@ -429,7 +444,7 @@ export function setTaskStatus(roomId, taskId, status) {
 // ---------- 5) 최종 검수와 마무리 ----------
 export function requestFinalReview(roomId) {
   const p = db.getProject(roomId);
-  if (!p || !['running', 'reviewed'].includes(p.status)) throw httpError(409, '진행 중인 프로젝트가 없습니다.');
+  if (!p || p.status !== 'reviewed') throw httpError(409, '최종 보고서가 나온 뒤에 추가 검수를 할 수 있습니다.');
   roomContext(roomId);
   const next = db.updateProject(roomId, { status: 'reviewing' });
   postUser(roomId, '[최종 검수 요청]');
@@ -476,8 +491,397 @@ export function finishProject(roomId) {
 
 // 정리 중인 킥오프 질문·계획 생성을 멈춘다.
 export function cancelGeneration(roomId) {
+  const pl = pipelines.get(roomId);
+  if (pl) pl.stopped = true;
   const c = generating.get(roomId);
-  if (!c) return false;
+  if (!c) return Boolean(pl);
   c.abort();
+  return true;
+}
+
+
+// =====================================================================
+// 진행 파이프라인: 회의 → 섹션 작성 → 상호 피드백 → 보고서 1개 취합
+// =====================================================================
+const pipelines = new Map(); // roomId → { stopped }
+const STAGES = ['meeting', 'work', 'feedback', 'compile'];
+export const STAGE_LABEL = { meeting: '팀 회의', work: '섹션 작성', feedback: '상호 피드백', compile: '보고서 정리' };
+const commentModel = () => settings.models?.comment || 'sonnet';
+const fileSlug = (t) => String(t || '').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_').slice(0, 40) || '보고서';
+const sectionPath = (t) => `${WORK_DIR}/sections/${t.id}_${fileSlug(t.title)}.md`;
+const COMMENT_OPTS = (phase, chain) => ({ model: commentModel(), noTools: true, maxTurns: 2, internal: true, phase, noTranscript: true, fresh: true, noSession: true, chain });
+
+function readRoomFile(roomId, rel) {
+  const room = db.getRoom(roomId);
+  if (!room) return null;
+  const full = path.join(ensureRoomDir(room), rel);
+  try {
+    return fs.readFileSync(full, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function writeRoomFile(roomId, rel, text) {
+  const room = db.getRoom(roomId);
+  const full = path.join(ensureRoomDir(room), rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, text, 'utf8');
+}
+
+// 팀원에게 주는 공통 맥락 (브리프·회의 결정·작업 보드). 대화 기록 대신 이것만 준다 → 사용량 절약
+function contextBlock(p) {
+  const all = people();
+  const brief = String(p.brief || '');
+  return [
+    `[프로젝트: ${p.title}]`,
+    `목표: ${p.goal}`,
+    '',
+    '[브리프]',
+    brief.length > 4000 ? `${brief.slice(0, 4000)}\n…(전문: ${BRIEF_FILE})` : brief,
+    ...(p.attachments?.length ? ['', `[사용자 첨부] ${p.attachments.map((a) => a.path).join(', ')} (필요하면 Read)`] : []),
+    ...(p.meetingNotes ? ['', '[회의 결정사항]', String(p.meetingNotes).slice(0, 3000)] : []),
+    '',
+    '[작업 보드]',
+    ...(p.tasks || []).map((t) => `- ${t.id} ${t.title} · 담당 ${all[t.owner]?.name || t.owner} · ${t.deliverable || ''}`),
+  ].join('\n');
+}
+
+function pause(roomId, reason) {
+  const p = db.getProject(roomId);
+  if (!p || p.status !== 'running') return;
+  const tasks = (p.tasks || []).map((t) => (t.status === 'doing' ? { ...t, status: 'todo' } : t));
+  db.updateProject(roomId, { status: 'paused', pausedReason: reason, tasks });
+  postSystem(roomId, `프로젝트를 잠시 멈췄습니다 (${reason}). 아래 프로젝트 바의 "이어서 진행"을 누르면 멈춘 단계(${STAGE_LABEL[p.stage] || p.stage})부터 다시 합니다.`);
+  emit(roomId);
+}
+
+export async function runPipeline(roomId) {
+  if (pipelines.has(roomId)) return;
+  const ctl = { stopped: false };
+  pipelines.set(roomId, ctl);
+  try {
+    for (;;) {
+      const p = db.getProject(roomId);
+      if (!p || p.status !== 'running') return;
+      const stage = STAGES.includes(p.stage) ? p.stage : 'meeting';
+      const blocked = usageBlocked();
+      if (blocked) return pause(roomId, `5시간 사용량 ${blocked.now}%, 멈춤 기준 ${blocked.limit}%`);
+      let ok = false;
+      try {
+        if (stage === 'meeting') ok = await stageMeeting(roomId, ctl);
+        else if (stage === 'work') ok = await stageWork(roomId, ctl);
+        else if (stage === 'feedback') ok = await stageFeedback(roomId, ctl);
+        else ok = await stageCompile(roomId, ctl);
+      } catch (err) {
+        console.warn(`[프로젝트] ${stage} 단계 오류: ${err.stack || err.message}`);
+        postSystem(roomId, `${STAGE_LABEL[stage]} 단계에서 문제가 생겼습니다. ${err.message}`, { error: true });
+      }
+      if (ctl.stopped) return pause(roomId, '사용자가 중단');
+      if (ok === 'paused') return;
+      if (!ok) return pause(roomId, `${STAGE_LABEL[stage]} 단계에서 문제가 생김`);
+      if (stage === 'compile') return;
+    }
+  } finally {
+    pipelines.delete(roomId);
+  }
+}
+
+export function resumeProject(roomId) {
+  const p = db.getProject(roomId);
+  if (!p || p.status !== 'paused') throw httpError(409, '멈춘 프로젝트가 없습니다.');
+  db.updateProject(roomId, { status: 'running', pausedReason: '' });
+  postUser(roomId, `[이어서 진행] ${STAGE_LABEL[p.stage] || ''} 단계부터`);
+  emit(roomId);
+  runPipeline(roomId);
+  return db.getProject(roomId);
+}
+
+// 서버가 다시 켜지면, 돌던 프로젝트는 멈춤 상태로 둔다 (사용자가 이어서 진행).
+export function recoverProjects() {
+  for (const p of db.listProjects()) {
+    if (['running', 'asking', 'planning'].includes(p.status)) {
+      db.updateProject(p.roomId, { status: p.status === 'running' ? 'paused' : 'cancelled', pausedReason: 'Team AG가 다시 켜짐' });
+    }
+    if (p.status === 'reviewing') db.updateProject(p.roomId, { status: 'reviewed' });
+  }
+}
+
+// ---------- 회의 ----------
+async function stageMeeting(roomId, ctl) {
+  const p = db.getProject(roomId);
+  const all = people();
+  const room = db.getRoom(roomId);
+  const roomMembers = room.memberIds.map((id) => all[id]).filter(Boolean);
+  const owners = [...new Set((p.tasks || []).map((t) => t.owner))].filter((id) => id !== LEADER_ID && all[id]);
+  const chain = newTaskChain(roomId);
+  const ctx = contextBlock(p);
+  postAgent(
+    roomId,
+    LEADER_ID,
+    `회의를 시작합니다. **${p.title}**\n${(p.tasks || []).map((t) => `- ${t.id} ${t.title} → @${all[t.owner]?.name || t.owner}`).join('\n')}\n각자 맡은 파트 기준으로 진행 방향, 다른 파트에 필요한 것, 위험 요소를 짧게 말씀해 주세요.`,
+    { internal: true, phase: 'meeting' },
+  );
+
+  // 1라운드: 담당 팀원이 동시에 짧게 코멘트 (도구 없이)
+  const r1 = await Promise.all(
+    owners.map((id) => {
+      const mine = (p.tasks || []).filter((t) => t.owner === id).map((t) => `${t.id} ${t.title}`).join(', ');
+      return runTask(
+        roomId,
+        id,
+        `${ctx}\n\n[팀 회의 1라운드]\n팀장이 회의를 열었다. 너의 담당: ${mine}.\n네 전문 분야 관점에서 꼭 필요한 말만 8줄 이내로 한다:\n- 네 섹션을 어떤 방향으로 쓸지 1~2줄\n- 다른 팀원에게 필요한 정보나 맞춰야 할 것이 있으면 "@이름 요청 내용"\n- 놓치기 쉬운 위험 요소\n할 말이 없으면 "PASS"만 쓴다. 인사·요약·반복 금지.`,
+        COMMENT_OPTS('meeting', chain),
+      );
+    }),
+  );
+  if (ctl.stopped) return false;
+  const log = r1.map((r, i) => ({ id: owners[i], text: r.ok ? r.text.trim() : '' })).filter((x) => x.text && x.text !== 'PASS');
+
+  // 2라운드: 요청받은 팀원만 답한다
+  const asks = {};
+  for (const c of log) {
+    for (const t of findMentions(c.text, roomMembers)) {
+      if (t.id !== c.id && t.id !== LEADER_ID) (asks[t.id] = asks[t.id] || []).push(`${all[c.id]?.name}: ${c.text}`);
+    }
+  }
+  const askIds = Object.keys(asks);
+  if (askIds.length) {
+    const r2 = await Promise.all(
+      askIds.map((id) =>
+        runTask(
+          roomId,
+          id,
+          `${ctx}\n\n[팀 회의 2라운드]\n아래 팀원이 회의에서 너에게 요청했다.\n${asks[id].join('\n---\n')}\n\n요청에만 답한다. 6줄 이내. 답할 사람은 "@이름"으로 시작한다.`,
+          COMMENT_OPTS('meeting', chain),
+        ),
+      ),
+    );
+    if (ctl.stopped) return false;
+    r2.forEach((r, i) => r.ok && r.text.trim() && log.push({ id: askIds[i], text: r.text.trim() }));
+  }
+
+  // 팀장 정리: 결정사항과 파트별 작성 지침
+  const transcript = log.map((c) => `[${all[c.id]?.name}] ${c.text.slice(0, 1500)}`).join('\n\n') || '(팀원 코멘트 없음)';
+  const wrap = await runTask(
+    roomId,
+    LEADER_ID,
+    `${ctx}\n\n[회의 기록]\n${transcript}\n\n[회의 정리]\n회의를 마무리한다. 서로 다른 의견은 조율해 결정한다. 25줄 이내 Markdown으로:\n## 결정사항\n## 파트별 작성 지침 (담당자별 1~3줄: 꼭 담을 것, 다른 섹션과 겹치지 않게 할 것)\n## 보고서 전체 톤과 분량\n도구는 쓰지 않는다.`,
+    { noTools: true, maxTurns: 2, internal: true, phase: 'meeting', noTranscript: true, fresh: true, chain },
+  );
+  if (ctl.stopped || !wrap.ok) return false;
+  const notes = wrap.text.trim();
+  try {
+    writeRoomFile(roomId, BRIEF_FILE, `${p.brief || ''}\n\n---\n\n# 회의 결정사항\n\n${notes}\n`);
+  } catch {
+    /* 브리프 파일 갱신 실패는 무시 */
+  }
+  db.updateProject(roomId, { stage: 'work', meetingNotes: notes });
+  emit(roomId);
+  return true;
+}
+
+// ---------- 섹션 작성 ----------
+function workInstruction(p, t, member) {
+  const deps = (t.dependsOn || [])
+    .map((d) => (p.tasks || []).find((x) => x.id === d))
+    .filter(Boolean)
+    .map((d) => `- ${d.id} ${d.title}: ${sectionPath(d)}`);
+  const sp = sectionPath(t);
+  const canWrite = member.capabilities.includes('files');
+  return `${contextBlock(p)}
+${deps.length ? `\n[먼저 끝난 섹션 (Read로 참고)]\n${deps.join('\n')}\n` : ''}
+[네 작업: ${t.id} ${t.title}]
+- 담을 내용: ${t.deliverable || '-'}
+- 완료 기준: ${t.done || '-'}
+- 팀의 결과는 최종 보고서 1개로 합쳐진다. 너는 네 섹션만 쓴다. 다른 섹션 내용은 반복하지 않는다.
+${canWrite ? `- 섹션은 ${sp} 파일에 Markdown으로 쓴다. 첫 줄은 "## ${t.title}".` : '- 너는 파일을 쓸 수 없다. 섹션 전문을 답변으로 쓴다. 첫 줄은 "## ' + t.title + '".'}
+- 분량: 한국어 2,000~5,000자. 표와 목록으로 핵심만. 근거가 필요한 숫자에는 출처를 단다.
+${t.kind === 'file' ? `- 별도 결과물 파일(디자인 시안·코드 등)은 ${OUTPUTS_DIR} 폴더에 만들고, 섹션에는 그 파일 이름과 핵심 설명(10줄 이내)을 쓴다.\n` : ''}- 웹 조사는 꼭 필요한 만큼만(검색 5회 이내). 스크립트·변환기·미리보기 파일은 만들지 않는다. 임시 파일이 필요하면 ${WORK_DIR}/tmp 에 둔다.
+- 끝나면 ${canWrite ? '답변은 3줄 이내 요약과' : '답변 마지막에'} [완료: ${t.id}] 를 쓴다.`;
+}
+
+async function stageWork(roomId, ctl) {
+  const all = people();
+  const chain = newTaskChain(roomId);
+  for (;;) {
+    const p = db.getProject(roomId);
+    const pending = (p.tasks || []).filter((t) => t.status !== 'done');
+    if (!pending.length) break;
+    const blocked = usageBlocked();
+    if (blocked) {
+      pause(roomId, `5시간 사용량 ${blocked.now}%, 멈춤 기준 ${blocked.limit}%`);
+      return 'paused';
+    }
+    const doneIds = new Set((p.tasks || []).filter((t) => t.status === 'done').map((t) => t.id));
+    const known = new Set((p.tasks || []).map((t) => t.id));
+    let wave = pending.filter((t) => (t.dependsOn || []).every((d) => doneIds.has(d) || !known.has(d)));
+    if (!wave.length) wave = pending; // 순환 의존이면 남은 것을 한꺼번에
+    // 같은 팀원 작업은 한 번에 하나만 (같은 레인에서 순서대로 돈다)
+    const ids = new Set(wave.map((t) => t.id));
+    db.updateProject(roomId, { tasks: p.tasks.map((t) => (ids.has(t.id) ? { ...t, status: 'doing' } : t)) });
+    emit(roomId);
+    const results = await Promise.all(
+      wave.map((t) => {
+        const member = all[t.owner];
+        return runTask(roomId, t.owner, workInstruction(p, t, member), {
+          internal: true,
+          phase: 'work',
+          maxTurns: member?.capabilities.includes('code') ? 25 : 18,
+          noTranscript: true,
+          fresh: true,
+          chain,
+        });
+      }),
+    );
+    if (ctl.stopped) return false;
+    const now = db.getProject(roomId);
+    let failed = false;
+    const tasks = now.tasks.map((t) => {
+      const i = wave.findIndex((w) => w.id === t.id);
+      if (i < 0) return t;
+      const r = results[i];
+      if (!r.ok) {
+        failed = true;
+        return { ...t, status: 'todo' };
+      }
+      // 파일을 못 쓰는 팀원이거나 파일을 안 남겼으면 답변을 섹션으로 저장
+      if (!readRoomFile(roomId, sectionPath(t)) && r.text.trim().length > 300) {
+        const body = r.text.replace(/\[완료[^\]]*\]/g, '').trim();
+        writeRoomFile(roomId, sectionPath(t), body.startsWith('#') ? body : `## ${t.title}\n\n${body}`);
+      }
+      return { ...t, status: 'done', section: sectionPath(t) };
+    });
+    db.updateProject(roomId, { tasks });
+    emit(roomId);
+    if (failed) return false;
+  }
+  db.updateProject(roomId, { stage: 'feedback' });
+  emit(roomId);
+  return true;
+}
+
+// ---------- 상호 피드백 (1회) ----------
+async function stageFeedback(roomId, ctl) {
+  const p = db.getProject(roomId);
+  const all = people();
+  const room = db.getRoom(roomId);
+  const roomMembers = room.memberIds.map((id) => all[id]).filter(Boolean);
+  const sections = (p.tasks || []).map((t) => ({ t, text: readRoomFile(roomId, sectionPath(t)) })).filter((x) => x.text);
+  const owners = [...new Set(sections.map((x) => x.t.owner))].filter((id) => id !== LEADER_ID);
+  if (sections.length < 2 || owners.length < 2) {
+    db.updateProject(roomId, { stage: 'compile' });
+    emit(roomId);
+    return true;
+  }
+  const chain = newTaskChain(roomId);
+  postAgent(roomId, LEADER_ID, '섹션 초안이 모두 나왔습니다. 서로의 섹션을 보고 꼭 고쳐야 할 것만 짚어 주세요. (한 번만 합니다)', { internal: true, phase: 'feedback' });
+  const reviews = await Promise.all(
+    owners.map((id) => {
+      const others = sections
+        .filter((x) => x.t.owner !== id)
+        .map((x) => `### ${x.t.id} ${x.t.title} (담당 ${all[x.t.owner]?.name})\n${x.text.slice(0, 3000)}${x.text.length > 3000 ? '\n…(이하 생략)' : ''}`)
+        .join('\n\n')
+        .slice(0, 15000);
+      return runTask(
+        roomId,
+        id,
+        `${contextBlock(p)}\n\n[다른 팀원의 섹션 초안]\n${others}\n\n[상호 피드백]\n네 전문 분야 관점에서 꼭 고쳐야 할 것만 짚는다 (사실 오류, 네 섹션과의 충돌, 빠진 핵심, 법·수치 위험).\n형식: "@담당자이름 T번호: 문제 → 고칠 방향" 한 줄씩, 최대 5줄. 사소한 표현·취향은 말하지 않는다. 고칠 것이 없으면 "PASS"만.`,
+        COMMENT_OPTS('feedback', chain),
+      );
+    }),
+  );
+  if (ctl.stopped) return false;
+  const fb = {};
+  reviews.forEach((r, i) => {
+    if (!r.ok) return;
+    for (const line of r.text.split('\n')) {
+      for (const t of findMentions(line, roomMembers)) {
+        if (t.id !== owners[i] && owners.includes(t.id)) (fb[t.id] = fb[t.id] || []).push(`${all[owners[i]]?.name}: ${line.trim()}`);
+      }
+    }
+  });
+  const fixIds = Object.keys(fb);
+  if (fixIds.length) {
+    const fixes = await Promise.all(
+      fixIds.map((id) => {
+        const mine = sections.filter((x) => x.t.owner === id).map((x) => x.t);
+        return runTask(
+          roomId,
+          id,
+          `${contextBlock(p)}\n\n[네 섹션 파일]\n${mine.map((t) => `- ${sectionPath(t)}`).join('\n')}\n\n[받은 피드백]\n${fb[id].join('\n')}\n\n[피드백 반영]\n타당한 피드백만 네 섹션 파일에 반영한다 (Read → Edit). 분량을 늘리지 않는다. 받아들이지 않은 것은 이유를 한 줄로. 답변은 3줄 이내.`,
+          { tools: ['Read', 'Edit', 'Write'], maxTurns: 8, internal: true, phase: 'feedback', noTranscript: true, fresh: true, chain },
+        );
+      }),
+    );
+    if (ctl.stopped) return false;
+    if (fixes.some((r) => r.status === 'cancelled')) return false;
+  }
+  db.updateProject(roomId, { stage: 'compile' });
+  emit(roomId);
+  return true;
+}
+
+// ---------- 취합: 보고서 1개 ----------
+async function stageCompile(roomId, ctl) {
+  const p = db.getProject(roomId);
+  const all = people();
+  const room = db.getRoom(roomId);
+  const base = ensureRoomDir(room);
+  const sections = (p.tasks || []).map((t) => ({ t, text: readRoomFile(roomId, sectionPath(t)) })).filter((x) => x.text);
+  const heads = sections.map((x) => `### ${x.t.id} ${x.t.title} (담당 ${all[x.t.owner]?.name})\n${x.text.slice(0, 1500)}${x.text.length > 1500 ? '\n…' : ''}`).join('\n\n');
+  const chain = newTaskChain(roomId);
+  const r = await runTask(
+    roomId,
+    LEADER_ID,
+    `${contextBlock(p)}\n\n[섹션 앞부분]\n${heads}\n\n[최종 정리]\n보고서 맨 앞에 붙일 요약과, 채팅으로 사용자에게 보낼 최종 보고를 쓴다. 섹션 본문은 Team AG가 그대로 이어 붙이므로 다시 쓰지 않는다. 도구는 쓰지 않는다.\n아래 형식을 정확히 지킨다:\n<<<요약>>>\n## 한눈에 보기\n(핵심 결론 3~6개, 사용자가 결정해야 할 것, 다음에 할 일. 30줄 이내)\n<<<보고>>>\n(사용자에게 보낼 최종 보고. 8줄 이내. 결론 먼저. 파일 이름은 쓰지 않는다)`,
+    { noTools: true, maxTurns: 2, internal: true, phase: 'compile', noTranscript: true, fresh: true, chain },
+  );
+  if (ctl.stopped || !r.ok) return false;
+  const text = r.text || '';
+  const summary = (text.split('<<<요약>>>')[1] || '').split('<<<보고>>>')[0].trim() || '## 한눈에 보기\n(요약 없음)';
+  const report = (text.split('<<<보고>>>')[1] || '').trim() || '최종 보고서를 정리했습니다.';
+
+  const date = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' });
+  const norm = (s) => s.trim().replace(/^#\s+/, '## ').replace(/\[완료[^\]]*\]\s*$/g, '').trim();
+  const fileOutputs = [];
+  for (const x of sections) if (x.t.kind === 'file') fileOutputs.push(x.t);
+  const md = [
+    `# ${p.title}`,
+    '',
+    `${date} · Team AG (${[...new Set(sections.map((x) => all[x.t.owner]?.name))].join(', ')})`,
+    '',
+    summary,
+    '',
+    '## 목차',
+    ...sections.map((x, i) => `${i + 1}. ${x.t.title}`),
+    '',
+    ...sections.flatMap((x) => [norm(x.text), '']),
+    '---',
+    '',
+    '## 부록',
+    `- 프로젝트 목표: ${p.goal}`,
+    `- 브리프와 회의 결정사항: ${BRIEF_FILE}`,
+    ...sections.map((x) => `- ${x.t.id} ${x.t.title}: ${all[x.t.owner]?.name}`),
+  ].join('\n');
+  const name = `${fileSlug(p.title)}_최종보고서`;
+  const mdRel = `${OUTPUTS_DIR}/${name}.md`;
+  const htmlRel = `${OUTPUTS_DIR}/${name}.html`;
+  writeRoomFile(roomId, mdRel, md);
+  writeRoomFile(roomId, htmlRel, reportHtml(p.title, md));
+
+  // 별도 결과물(디자인·코드) 중 최근 만들어진 outputs 파일
+  const files = [fileInfo(base, htmlRel), fileInfo(base, mdRel)].filter(Boolean);
+  const msg = db.addMessage({
+    roomId,
+    authorKind: 'agent',
+    authorId: LEADER_ID,
+    text: `${report}\n\n최종 보고서 1개로 정리했습니다. **HTML**은 브라우저에서 바로 읽고 인쇄(PDF 저장)할 수 있고, **MD**는 앱 안에서 바로 열립니다. 고칠 점은 이 방에 말씀해 주세요.`,
+    files,
+    meta: { project: 'final', phase: 'final', model: r.message?.meta?.model },
+  });
+  broadcast('message', msg);
+  db.updateProject(roomId, { status: 'reviewed', stage: 'done', finalReport: { md: mdRel, html: htmlRel }, fileTasks: fileOutputs.map((t) => t.id) });
+  emit(roomId);
   return true;
 }

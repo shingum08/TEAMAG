@@ -15,13 +15,15 @@ import { listApprovals, decideApproval, onApprovalsChange } from './approvals.mj
 import * as db from './db.mjs';
 import * as orch from './orchestrator.mjs';
 import * as projects from './projects.mjs';
+import { getPrefs, setPrefs } from './prefs.mjs';
 import { addClient, broadcast } from './events.mjs';
 import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
 
 const settings = loadSettings();
-setConcurrency(settings.proMode?.maxConcurrentMembers ?? 2);
+setConcurrency(settings.proMode?.maxConcurrentMembers ?? 6);
 orch.configure(settings.chat || {});
 projects.configureProjects({ plan: settings.plan, models: settings.models || {}, chat: settings.chat || {} });
+projects.recoverProjects();
 ensureFolders();
 db.ensureDefaultRooms(loadPersonas());
 
@@ -79,6 +81,8 @@ function statusPayload() {
   return {
     stage: '2',
     models: projects.allowedModels(),
+    prefs: getPrefs(),
+    stageLabels: projects.STAGE_LABEL,
     plan: settings.plan,
     concurrency: concurrencyState(),
     usingApiKey: usingApiKey(),
@@ -268,13 +272,19 @@ async function route(req, res) {
             .map((a) => ({ name: String(a.name || path.basename(String(a.path || ''))), path: String(a.path || '') }))
             .filter((a) => a.path.startsWith(`${UPLOADS_DIR}/`) && fileInfo(base, a.path))
             .map((a) => ({ ...a, size: fileInfo(base, a.path).size }));
-          return sendJson(res, 200, { project: projects.startKickoff(room.id, body.goal, attachments) });
+          return sendJson(res, 200, {
+            project: projects.startKickoff(room.id, body.goal, attachments, {
+              skipQuestions: body.skipQuestions !== false,
+              autoApprove: body.autoApprove === true,
+            }),
+          });
         }
         if (step === 'answers') return sendJson(res, 200, { project: projects.submitAnswers(room.id, body.answers || {}) });
         if (step === 'replan') return sendJson(res, 200, { project: projects.replan(room.id, body.feedback) });
         if (step === 'approve') return sendJson(res, 200, { project: projects.approvePlan(room.id, body.models || {}) });
         if (step === 'review') return sendJson(res, 200, { project: projects.requestFinalReview(room.id) });
         if (step === 'finish') return sendJson(res, 200, { project: projects.finishProject(room.id) });
+        if (step === 'resume') return sendJson(res, 200, { project: projects.resumeProject(room.id) });
         if (step === 'task') return sendJson(res, 200, { project: projects.setTaskStatus(room.id, String(body.id || ''), String(body.status || '')) });
         throw httpError(404, '없는 프로젝트 동작입니다.');
       }
@@ -302,6 +312,12 @@ async function route(req, res) {
         broadcast('rooms', db.listRooms());
         return sendJson(res, 200, { ok: true });
       }
+    }
+
+    if (pathname === '/api/prefs') {
+      const prefs = setPrefs(await readJson(req));
+      broadcast('status', statusPayload());
+      return sendJson(res, 200, { prefs });
     }
 
     const feedbackMatch = pathname.match(/^\/api\/messages\/(\d+)\/feedback$/);

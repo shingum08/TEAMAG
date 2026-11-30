@@ -1,11 +1,14 @@
 // 단체방 협업 진행자.
 // - 사용자가 @멘션한 팀원이 답한다. 단체방에서 멘션이 없으면 팀장이 받는다.
-// - 팀원이 답변에 다른 팀원을 @멘션하면 그 팀원에게 일이 넘어간다.
-// - 맡긴 일이 모두 돌아오면 맡긴 팀원이 다시 불려 이어서 마무리한다.
-// - 사용자 요청 하나당 팀원 호출 횟수에 상한을 둬서 사용량 폭주를 막는다.
+// - 팀원이 답변에 다른 팀원을 @멘션하면 그 팀원에게 일이 넘어간다 (팀 안의 대화 = 내부 메시지로 접어 보인다).
+// - 맡긴 일이 모두 돌아오면 맡긴 팀원이 다시 불려 이어서 마무리한다 (이 답이 사용자에게 보이는 최종 보고).
+// - 사용자 요청 하나당 팀원 호출 횟수에 상한, 5시간 사용량 상한을 둬서 사용량 폭주를 막는다.
+// - runTask: 프로젝트 진행(projects.mjs)이 모델·도구·분량을 정해 팀원 한 명에게 일을 시킬 때 쓴다.
 import { randomUUID } from 'node:crypto';
 import * as db from './db.mjs';
-import { ask, toolsFor } from './claude.mjs';
+import { ask, toolsFor, getLastRateLimit } from './claude.mjs';
+import { summarizeUsage } from './usage.mjs';
+import { getPrefs } from './prefs.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -23,6 +26,36 @@ const chains = new Map(); // chainId → chain
 const lanes = new Map(); // `${roomId}:${memberId}` → Promise (같은 방의 같은 팀원은 한 번에 하나씩)
 
 const LEADER_ID = 'leader';
+export const WORK_DIR = 'work'; // 중간 작업 파일 (스크립트, 미리보기, 섹션 초안) — 채팅 카드에는 안 보인다
+
+// 채팅 안에서 팀원끼리 일을 주고받을 때 쓰는 모델과 상한 (사용량 절약)
+const DELEGATE_MODEL = 'sonnet';
+const DELEGATE_MAX_TURNS = 12;
+
+// ---------- 사용량 상한 ----------
+export function fiveHourPercent() {
+  return summarizeUsage(getLastRateLimit())?.subscription?.fiveHour ?? null;
+}
+export function usageBlocked() {
+  const limit = getPrefs().pauseAtFiveHour;
+  const now = fiveHourPercent();
+  return limit > 0 && now !== null && now >= limit ? { now, limit } : null;
+}
+
+// 자동 승인이어도 항상 막는 명령 (디스크·시스템을 망가뜨릴 수 있는 것)
+const DANGEROUS = [
+  /\b(format|diskpart|mkfs|fdisk|bcdedit|vssadmin|cipher\s+\/w)\b/i,
+  /\b(shutdown|restart-computer|stop-computer)\b/i,
+  /\breg(\.exe)?\s+delete\b/i,
+  /\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(\/|~|\$home|c:)(\s|$|\\|\/\*)/i,
+  /remove-item[^|;]*-recurse[^|;]*\s(c:\\?|~|\$home|\$env:userprofile)(\\)?(\s|$)/i,
+  /\b(rd|rmdir|del|erase)\s+\/[sq][^|;]*\s(c:\\?|%userprofile%|%systemroot%)(\\)?(\s|$)/i,
+];
+function isDangerous(toolName, input) {
+  if (toolName !== 'Bash' && toolName !== 'PowerShell') return false;
+  const cmd = String(input?.command || '');
+  return DANGEROUS.some((re) => re.test(cmd));
+}
 
 // ---------- 도우미 ----------
 function membersById() {
@@ -114,11 +147,14 @@ function roomNote(room, member, roomMembers) {
     `- 방 폴더: ${ensureRoomDir(room)} . 이 방의 모든 파일 작업은 이 폴더 안에서 한다. 같은 방 팀원은 같은 폴더를 함께 쓴다.`,
     `- 사용자가 보낸 첨부 파일은 ${UPLOADS_DIR} 폴더에 있다. 이미지와 PDF도 Read 도구로 열어 볼 수 있다.`,
     caps.includes('files')
-      ? `- 결과물 파일은 ${OUTPUTS_DIR} 폴더에 알기 쉬운 한국어 이름으로 저장하고, 답변에 파일 이름을 적는다.`
+      ? `- 사용자에게 줄 최종 결과물만 ${OUTPUTS_DIR} 폴더에 알기 쉬운 한국어 이름으로 저장하고, 답변에 파일 이름을 적는다. 스크립트·변환기·미리보기·임시 파일 같은 중간 작업물은 ${WORK_DIR} 폴더에 둔다 (사용자에게 보이지 않는다). 사용자가 요청하지 않은 변환기나 미리보기는 만들지 않는다.`
       : '- 파일을 만들 수는 없다. 결과는 답변으로 준다.',
+    '- 사용자에게 주는 결과물은 사람이 바로 읽을 수 있는 문서(Markdown·HTML)로 준다. 코드만 던지지 않는다 (개발 작업 자체가 목적일 때만 코드).',
     `- 쓸 수 있는 도구: ${can.join(', ')}.`,
     '- PPT·Word·Excel 원본 파일 생성은 아직 연결되지 않았다. HTML(시안·슬라이드), Markdown(문서), CSV(표), SVG(그림), 코드 파일로 만든다. 디자인 시안은 브라우저에서 바로 열리는 HTML 한 파일로 만든다.',
-    '- 명령 실행과 방 폴더 밖 파일 접근은 사용자 승인 후에만 실행된다. 거부되면 다른 방법을 찾거나 사용자에게 묻는다.',
+    getPrefs().autoApprove
+      ? '- 명령 실행과 방 폴더 밖 파일 접근은 자동 승인된다. 디스크 포맷·시스템 파일 삭제 같은 위험한 명령은 막힌다. 개인정보를 건드리는 작업은 하지 않는다.'
+      : '- 명령 실행과 방 폴더 밖 파일 접근은 사용자 승인 후에만 실행된다. 거부되면 다른 방법을 찾거나 사용자에게 묻는다.',
     '- 대화 기록의 [#번호 이름 시각]은 메시지 번호, 작성자, 시각이다.',
   ];
   if (room.kind === 'group') {
@@ -126,17 +162,20 @@ function roomNote(room, member, roomMembers) {
       '',
       '[단체방 협업 규칙]',
       `- 이 방의 다른 팀원: ${others.join(', ') || '없음'}. 방에 없는 팀원은 부를 수 없다.`,
-      '- 다른 팀원에게 일을 맡기려면 답변에 "@이름"과 맡길 일을 구체적으로 쓴다. 여러 명을 부르면 동시에 일한다.',
+      '- 이 방은 팀 회의실이다. 사용자는 최종 보고만 읽는다. 팀원끼리 주고받는 말은 회의 기록으로 접혀 보인다.',
+      '- 다른 팀원의 의견·자료가 필요하면 답변에 "@이름"과 필요한 것을 구체적으로 쓴다. 여러 명을 부르면 동시에 답한다.',
       '- 맡긴 일의 결과는 모두 모이면 자동으로 너에게 다시 전달된다. 기다리지 말고 지금 답을 마쳐라.',
-      '- 사용량을 아끼기 위해 꼭 필요할 때만 부른다. 혼자 할 수 있는 일은 직접 한다. 다른 팀원이 이미 한 일은 반복하지 않고 그 결과를 쓴다.',
+      '- 사용량을 아끼기 위해 꼭 필요할 때만 부른다. 혼자 할 수 있는 일은 직접 한다. 다른 팀원이 이미 한 말은 반복하지 않는다.',
       '- 너에게 일을 맡긴 팀원을 다시 @멘션할 필요는 없다. 결과는 자동으로 전달된다.',
     );
     if (member.id === LEADER_ID) {
       lines.push(
-        '- 너는 팀장이다. 요청이 여러 전문 분야에 걸치면 먼저 2~4줄로 계획을 밝히고, 필요한 팀원만 골라 @멘션으로 나눠 맡긴다.',
-        '- 팀원 결과가 돌아오면 핵심만 정리해 사용자에게 보고하고, 사용자가 정해야 할 것이 있으면 질문 하나로 끝낸다.',
-        '- 여러 파트가 필요한 큰 일인데 프로젝트가 진행 중이 아니면, 사용자에게 방 위쪽의 "킥오프" 버튼으로 프로젝트를 시작하자고 제안할 수 있다.',
+        '- 너는 팀장이다. 회의를 이끈다. 요청이 여러 분야에 걸치면 필요한 팀원만 골라 @멘션으로 의견이나 자료를 요청한다 (짧은 코멘트를 받는다).',
+        '- 팀원 의견이 돌아오면 서로 다른 의견을 조율해 사용자에게 보일 최종 보고 하나로 정리한다. 팀원 답을 그대로 나열하지 않는다. 사용자가 정해야 할 것이 있으면 질문 하나로 끝낸다.',
+        '- 긴 문서나 여러 파트의 결과물이 필요한 일이면 사용자에게 방 위쪽의 "킥오프"로 프로젝트를 시작하자고 제안한다 (회의 → 섹션 작성 → 상호 피드백 → 보고서 1개).',
       );
+    } else {
+      lines.push('- 팀장이나 다른 팀원이 부르면, 네 전문 분야 관점에서 꼭 필요한 내용만 15줄 이내로 답한다. 긴 문서를 새로 만들지 않는다.');
     }
     const pnote = projectNote(room.id, member.id);
     if (pnote) lines.push('', pnote);
@@ -164,6 +203,15 @@ function makeCanUseTool(member, job, base) {
     const target = input?.file_path ?? input?.notebook_path ?? input?.path;
     if (['Read', 'Glob', 'Grep'].includes(toolName) && insideDir(base, target)) return allow(input);
     if (['Write', 'Edit', 'MultiEdit'].includes(toolName) && member.capabilities.includes('files') && target && insideDir(base, target)) {
+      return allow(input);
+    }
+    if (isDangerous(toolName, input)) {
+      job.activity.push({ at: new Date().toISOString(), text: '위험한 명령이라 막았습니다' });
+      emitJob(job);
+      return { behavior: 'deny', message: '디스크나 시스템을 망가뜨릴 수 있는 명령이라 Team AG가 막았습니다. 다른 방법을 쓰거나 사용자에게 직접 실행을 부탁하세요.' };
+    }
+    if (getPrefs().autoApprove) {
+      job.activity.push({ at: new Date().toISOString(), text: '자동 승인' });
       return allow(input);
     }
     job.waitingApproval = true;
@@ -218,6 +266,7 @@ function schedule(chain, member, ctx) {
     delegatorId: ctx.delegatorId || null,
     waitedFor: ctx.waitedFor || [],
     instruction: ctx.instruction || null,
+    opts: ctx.opts || {},
     activity: [],
     waitingApproval: false,
     createdAt: new Date().toISOString(),
@@ -266,6 +315,7 @@ async function runJob(job) {
     job.status = 'cancelled';
     emitJob(job);
     if (job.reason === 'final_review' && room) onFinalReviewFailed(room.id);
+    job.done?.(job);
     return;
   }
 
@@ -279,13 +329,18 @@ async function runJob(job) {
     const sessionId = useSession ? sess?.session_id : null;
     const lastSeen = sessionId ? sess?.last_seen_id || 0 : 0;
     const latestId = db.listMessages(room.id, { limit: 1 })[0]?.id || 0;
-    const transcript = transcriptFor(room, member, lastSeen, Boolean(sessionId));
-    const prompt = `[방 "${room.name}"의 새 대화]\n${transcript || '(새 메시지 없음)'}\n\n${instructionFor(job, people)}`;
+    const o = job.opts;
+    const transcript = o.noTranscript ? '' : transcriptFor(room, member, lastSeen, Boolean(sessionId));
+    const prompt = o.noTranscript
+      ? instructionFor(job, people)
+      : `[방 "${room.name}"의 새 대화]\n${transcript || '(새 메시지 없음)'}\n\n${instructionFor(job, people)}`;
+    const delegated = job.reason === 'delegated' && room.kind === 'group';
     const reply = await ask({
       systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers) }),
       message: prompt,
-      model: projectModelFor(room.id, member.id) || member.model,
-      tools: toolsFor(member.capabilities),
+      model: o.model || projectModelFor(room.id, member.id) || (delegated ? DELEGATE_MODEL : member.model),
+      tools: o.noTools ? [] : o.tools || toolsFor(member.capabilities),
+      maxTurns: o.maxTurns || (delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
       onStart: () => {
         job.status = 'running';
@@ -304,7 +359,7 @@ async function runJob(job) {
       },
       memberId: member.id,
       memberName: member.name,
-      resume: sessionId || undefined,
+      resume: o.fresh ? undefined : sessionId || undefined,
       signal: job.controller.signal,
       cwd: base,
     });
@@ -340,6 +395,9 @@ async function runJob(job) {
       for (const j of jobs.values()) if (j.id !== job.id && j.roomId === job.roomId) for (const p of j.writtenFiles || []) others.add(p);
       for (const f of changedFilesSince(base, startedMs)) if (!files.has(f.path) && !others.has(f.path)) files.set(f.path, f);
     }
+    // 채팅 카드에는 최종 결과물만: 중간 작업 폴더와 첨부 폴더는 뺀다.
+    for (const key of [...files.keys()]) if (key.startsWith(`${WORK_DIR}/`) || key.startsWith(`${UPLOADS_DIR}/`)) files.delete(key);
+    for (const f of job.opts.extraFiles || []) if (!files.has(f.path)) files.set(f.path, f);
 
     const tokens = reply.usage.inputTokens + reply.usage.outputTokens;
     const msg = db.addMessage({
@@ -355,12 +413,16 @@ async function runJob(job) {
         tokens,
         apiEquivalentUsd: reply.costUsd,
         reason: job.reason,
+        ...(job.opts.internal || delegatedInGroup(job, room) ? { internal: true } : {}),
+        ...(job.opts.phase ? { phase: job.opts.phase } : {}),
       },
     });
     // 이 팀원이 실제로 본 마지막 메시지까지만 '읽음'으로 둔다.
     // (일하는 동안 다른 팀원이 올린 메시지는 다음 차례에 보이도록)
-    db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId });
+    if (!job.opts.noSession) db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId });
     broadcast('message', msg);
+    job.resultText = reply.text || '';
+    job.resultMessage = msg;
     if (room.kind === 'group') applyTaskMarkers(room.id, reply.text);
     if (job.reason === 'final_review') onFinalReviewDone(room.id);
     job.status = 'done';
@@ -369,9 +431,11 @@ async function runJob(job) {
     emitJob(job);
 
     // 답변에서 다른 팀원을 불렀으면 일을 넘긴다.
-    if (room.kind === 'group' && !chain.stopped) {
+    if (room.kind === 'group' && !chain.stopped && !job.opts.noDelegate) {
       const targets = findMentions(reply.text, roomMembers).filter((m) => m.id !== member.id && m.id !== job.delegatorId);
       if (targets.length) {
+        // 팀원에게 일을 넘기는 답은 회의 기록으로 접는다. (최종 보고는 결과가 모인 뒤의 답)
+        if (!msg.meta.internal) broadcast('message-update', db.patchMessageMeta(msg.id, { internal: true }));
         const ids = targets.map((t) => t.id);
         chain.waiters.set(member.id, new Set(ids));
         for (const t of targets) {
@@ -395,7 +459,12 @@ async function runJob(job) {
   } finally {
     cancelApprovalsForJob(job.id);
     if (!chain.stopped) finishDelegation(job);
+    job.done?.(job);
   }
+}
+
+function delegatedInGroup(job, room) {
+  return room.kind === 'group' && job.reason === 'delegated';
 }
 
 function friendly(msg) {
@@ -413,6 +482,15 @@ export function handleUserMessage(roomId, { text, attachments = [] }) {
 
   const msg = db.addMessage({ roomId, authorKind: 'user', text, attachments });
   broadcast('message', msg);
+  const blocked = usageBlocked();
+  if (blocked) {
+    postSystem(
+      roomId,
+      `5시간 사용량이 ${blocked.now}%라 새 작업을 멈췄습니다 (멈춤 기준 ${blocked.limit}%). 사용량이 초기화된 뒤 다시 보내거나, 왼쪽 아래 사용량에서 멈춤 기준을 바꿔 주세요.`,
+      { usageBlocked: true },
+    );
+    return { message: msg, jobs: [] };
+  }
 
   let targets;
   if (room.kind === 'dm') targets = roomMembers.slice(0, 1);
@@ -430,6 +508,28 @@ export function handleUserMessage(roomId, { text, attachments = [] }) {
   const chain = newChain(roomId);
   const created = targets.map((t) => schedule(chain, t, { reason: 'user', triggerId: msg.id })).filter(Boolean);
   return { message: msg, jobs: created.map(publicJob) };
+}
+
+// 프로젝트 진행용: 팀원 한 명에게 정해진 지시를 주고 끝날 때까지 기다린다.
+// opts: { model, noTools, tools, maxTurns, internal, phase, noTranscript, fresh, noDelegate, noSession, extraFiles }
+// 결과: { ok, text, message, status }
+export function runTask(roomId, memberId, instruction, opts = {}) {
+  const room = db.getRoom(roomId);
+  const member = membersById()[memberId];
+  if (!room || !member) return Promise.resolve({ ok: false, status: 'error', text: '' });
+  const { chain: given, ...jobOpts } = opts;
+  const chain = given || newChain(roomId);
+  chain.maxRuns = Math.max(chain.maxRuns || 0, chain.runs + 1);
+  return new Promise((resolve) => {
+    const triggerId = db.listMessages(roomId, { limit: 1 })[0]?.id || 0;
+    const job = schedule(chain, member, { reason: jobOpts.phase || 'task', triggerId, instruction, opts: { noDelegate: true, ...jobOpts } });
+    if (!job) return resolve({ ok: false, status: 'cancelled', text: '' });
+    job.done = (j) => resolve({ ok: j.status === 'done', status: j.status, text: j.resultText || '', message: j.resultMessage || null });
+  });
+}
+
+export function newTaskChain(roomId) {
+  return newChain(roomId);
 }
 
 // 팀장에게 정해진 지시로 일을 시작시킨다 (프로젝트 시작, 최종 검수).
