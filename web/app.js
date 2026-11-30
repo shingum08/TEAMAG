@@ -470,16 +470,17 @@
     document.getElementById('navTeam').classList.toggle('active', state.view === 'team');
     if (state.view === 'team') {
       const hidden = (state.allMembers || []).filter((m) => m.hidden);
-      main.innerHTML = `<div class="room-head"><button class="icon-btn back-btn" data-back type="button" aria-label="뒤로">‹</button>
-        <div class="title"><h2>팀원 ${state.members.length}명</h2><div class="sub">카드의 "편집"으로 이름·관점·말투·모델·능력을 바꿀 수 있어요</div></div></div>
+      main.innerHTML = `<div class="room-head team-head"><button class="icon-btn back-btn" data-back type="button" aria-label="뒤로">‹</button>
+        <div class="title"><h2>팀원 <span class="count">${state.members.length}</span></h2><div class="sub">역할과 관점이 다른 AI 팀원들. 같은 역할도 관점을 달리해 여러 명 둘 수 있어요.</div></div>
+        <div class="head-actions"><button class="btn primary" data-persona-new type="button">＋ 팀원 추가</button></div></div>
         <div class="team-scroll"><div class="member-grid">
-          <button class="member-card add-card" data-persona-new type="button"><span class="plus">＋</span><b>팀원 추가</b>
-            <span class="muted">같은 역할도 관점을 다르게 여러 명 둘 수 있어요<br>(예: 미니멀 디자이너, 브랜드 감성 디자이너)</span></button>
+          <button class="mcard add-card" data-persona-new type="button"><span class="plus">＋</span><b>새 팀원 만들기</b>
+            <span class="muted">역할 틀을 고르거나 원하는 역할을 직접 만들어요<br>예: 미니멀 디자이너 · 브랜드 디자이너 · 리뷰 분석가</span></button>
           ${state.members.map(memberCardHtml).join('')}
         </div>
-        ${hidden.length ? `<h3 class="hidden-title">숨긴 팀원 · ${hidden.length}</h3><div class="member-grid">${hidden.map((m) => `<div class="member-card dim">
-          <div class="top">${avatarHtml(m, 'lg')}<div><h4>${esc(m.name)}</h4><div class="role">${esc(m.role)}</div></div></div>
-          <div><button class="btn small" data-persona-show="${esc(m.id)}" type="button">다시 보이기</button></div></div>`).join('')}</div>` : ''}</div>`;
+        ${hidden.length ? `<h3 class="hidden-title">숨긴 팀원 · ${hidden.length}</h3><div class="member-grid">${hidden.map((m) => `<article class="mcard dim" style="--c:${esc(m.color)}">
+          <div class="mcard-top">${avatarHtml(m, 'xl')}<div class="mcard-title"><h4>${esc(m.name)}</h4><p>${esc(m.role)}</p></div></div>
+          <div class="mcard-foot"><button class="btn small soft" data-persona-show="${esc(m.id)}" type="button">다시 보이기</button></div></article>`).join('')}</div>` : ''}</div>`;
       return;
     }
     const r = room();
@@ -527,17 +528,32 @@
     else renderFiles();
   }
 
+  const CAP_ICON = {
+    web: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>',
+    files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 13h6M9 17h4"/></svg>',
+    shot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 10l3 2-3 2M13 14h3"/></svg>',
+  };
   function memberCardHtml(m) {
     const k = modelKey(m.model);
-    return `<div class="member-card">
-      <div class="top">${avatarHtml(m, 'lg')}<div><h4>${esc(m.name)}</h4><div class="role">${esc(m.role)}</div></div></div>
-      <div class="role">말투: ${esc(m.tone)}</div>
-      <div class="tags"><span class="tag ${k}">${MODEL_LABEL[k]}</span>${(m.capabilities || []).map((c) => `<span class="tag cap">${CAP_LABEL[c] || esc(c)}</span>`).join('')}</div>
-      ${m.perspective ? `<div class="role persp">관점: ${esc(m.perspective)}</div>` : ''}
-      <div class="card-actions"><button class="btn small" data-open-dm="${esc(m.id)}" type="button">1:1 대화</button>
-        <button class="btn small" data-persona-edit="${esc(m.id)}" type="button">편집</button>
-        ${m.custom ? '<span class="tag cap">내가 만든 팀원</span>' : m.changed ? '<span class="tag cap">수정됨</span>' : ''}</div>
-    </div>`;
+    return `<article class="mcard" style="--c:${esc(m.color || '#64748B')}">
+      <div class="mcard-top">
+        ${avatarHtml(m, 'xl')}
+        <div class="mcard-title"><h4>${esc(m.name)}</h4><p>${esc(m.role)}</p></div>
+        <span class="model-pill ${k}" title="모델">${MODEL_LABEL[k]}</span>
+      </div>
+      ${m.perspective ? `<blockquote class="mcard-persp">${esc(m.perspective)}</blockquote>` : ''}
+      <dl class="mcard-info">
+        <div><dt>말투</dt><dd>${esc(m.tone)}</dd></div>
+        <div><dt>할 수 있는 일</dt><dd class="cap-list">${(m.capabilities || []).map((c) => `<span class="cap-chip">${CAP_ICON[c] || ''}${CAP_LABEL[c] || esc(c)}</span>`).join('') || '<span class="muted">대화만</span>'}</dd></div>
+      </dl>
+      <div class="mcard-foot">
+        <button class="btn small soft" data-open-dm="${esc(m.id)}" type="button">대화하기</button>
+        <button class="btn small ghost" data-persona-edit="${esc(m.id)}" type="button">편집</button>
+        <span class="spacer"></span>
+        ${m.custom ? '<span class="origin-tag">내가 만든 팀원</span>' : m.changed ? '<span class="origin-tag">수정됨</span>' : ''}
+      </div>
+    </article>`;
   }
 
   function renderHeader() {
@@ -575,14 +591,14 @@
     slot.innerHTML = `<button class="banner" data-goto="${esc(target.roomId)}" type="button">승인 대기 ${others.length}건 · ${esc(target.memberName)} (${esc(rname)}) · 눌러서 확인</button>`;
   }
 
-  function fileCardHtml(roomId, f) {
+  function fileCardHtml(roomId, f, st) {
     const ext = (baseName(f.path).split('.').pop() || '').toLowerCase();
     const cls = isImage(f.path) ? 'img' : ['html', 'htm'].includes(ext) ? 'html' : ext === 'md' ? 'md' : ext === 'csv' ? 'csv' : ext === 'pdf' ? 'pdf' : ['js', 'mjs', 'ts', 'py', 'json', 'css'].includes(ext) ? 'code' : '';
     const name = f.name || baseName(f.path);
     const mdAttr = ext === 'md' ? ` data-md-view="${esc(f.path)}" data-md-room="${esc(roomId)}"` : '';
     return `<a class="file-card" href="${fileUrl(roomId, f.path)}" target="_blank" rel="noopener" title="${esc(f.path)}"${mdAttr}>
       <span class="ext ${cls}">${esc(ext.toUpperCase().slice(0, 4) || 'FILE')}</span>
-      <span class="txt"><div class="fn">${esc(name)}</div><div class="fs">${f.size !== undefined ? sizeText(f.size) : ''}${ext === 'html' ? ' · 브라우저로 열림' : ext === 'md' ? ' · 앱에서 바로 읽기' : ''}</div></span>
+      <span class="txt"><div class="fn">${st && st.key !== 'result' ? `<span class="stage-badge ${st.key}">${st.label}</span>` : ''}${esc(name)}</div><div class="fs">${f.size !== undefined ? sizeText(f.size) : ''}${ext === 'html' ? ' · 브라우저로 열림' : ext === 'md' ? ' · 앱에서 바로 읽기' : ''}</div></span>
     </a>`;
   }
 
@@ -599,9 +615,11 @@
       return `${dayLine}<div class="system ${m.meta?.error ? 'error' : ''}">${inline(m.text)}</div>`;
     }
     const files = [...(m.attachments || []), ...(m.files || [])];
-    const filesHtml = files.length
-      ? `<div class="files">${files.map((f) => fileCardHtml(m.roomId, f)).join('')}</div>${files.filter((f) => isImage(f.path)).slice(0, 3).map((f) => `<img class="thumb" src="${fileUrl(m.roomId, f.path)}" alt="${esc(baseName(f.path))}" loading="lazy">`).join('')}`
-      : '';
+    const filesHtml = m.authorKind === 'agent' && (m.files || []).length
+      ? outputsHtml(m)
+      : files.length
+        ? `<div class="files">${files.map((f) => fileCardHtml(m.roomId, f)).join('')}</div>${files.filter((f) => isImage(f.path)).slice(0, 3).map((f) => `<img class="thumb" src="${fileUrl(m.roomId, f.path)}" alt="${esc(baseName(f.path))}" loading="lazy" data-preview="${esc(f.path)}" data-preview-room="${esc(m.roomId)}">`).join('')}`
+        : '';
     if (m.authorKind === 'user') {
       const cont = sameAuthor && !dayLine;
       return `${dayLine}<div class="msg mine ${cont ? 'cont' : 'first'}">${avatarHtml(ME)}<div class="body">
@@ -629,6 +647,73 @@
   }
 
   const ME = { name: '나', color: '#334155' };
+
+  // ---------- 결과물 보기 (채팅 안 미리보기 + 최종/작업 중 구분) ----------
+  const isHtml = (p) => /\.html?$/i.test(p);
+  // 최종본 / 대안 / 작업 중 / 결과물
+  function fileStage(f, m) {
+    const name = baseName(f.path);
+    if (/^최종[_\s-]/.test(name) || m?.meta?.project === 'final' || f.finalReport) return { key: 'final', label: '최종본' };
+    if (/^대안/.test(name)) return { key: 'alt', label: '대안' };
+    if (m ? m.threadId : f.stage === 'process') return { key: 'work', label: '작업 중' };
+    return { key: 'result', label: '결과물' };
+  }
+  const STAGE_ORDER = { final: 0, result: 1, alt: 2, work: 3 };
+  function previewTileHtml(roomId, f, st) {
+    const name = f.name || baseName(f.path);
+    const media = isHtml(f.path)
+      ? `<div class="pv-frame"><iframe src="${fileUrl(roomId, f.path)}" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="${esc(name)} 미리보기" scrolling="no"></iframe></div>`
+      : `<div class="pv-frame img"><img src="${fileUrl(roomId, f.path)}" alt="${esc(name)}" loading="lazy"></div>`;
+    return `<div class="pv-tile ${st.key}">
+      <button class="pv-open" type="button" data-preview="${esc(f.path)}" data-preview-room="${esc(roomId)}" aria-label="${esc(name)} 크게 보기">${media}</button>
+      <div class="pv-meta"><span class="stage-badge ${st.key}">${st.label}</span><span class="pv-name" title="${esc(f.path)}">${esc(name)}</span>
+        <a class="pv-link" href="${fileUrl(roomId, f.path)}" target="_blank" rel="noopener" title="새 창으로 열기">↗</a></div>
+    </div>`;
+  }
+  function outputsHtml(m) {
+    const list = (m.files || []).map((f) => ({ f, st: fileStage(f, m) })).sort((a, b) => STAGE_ORDER[a.st.key] - STAGE_ORDER[b.st.key]);
+    const visual = list.filter(({ f }) => isHtml(f.path) || isImage(f.path));
+    const others = list.filter(({ f }) => !isHtml(f.path) && !isImage(f.path));
+    const shown = visual.slice(0, m.threadId ? 2 : 4);
+    const rest = [...visual.slice(shown.length), ...others];
+    return `${shown.length ? `<div class="pv-grid ${shown.length === 1 ? 'one' : ''}">${shown.map(({ f, st }) => previewTileHtml(m.roomId, f, st)).join('')}</div>` : ''}
+      ${rest.length ? `<div class="files">${rest.map(({ f, st }) => fileCardHtml(m.roomId, f, st)).join('')}</div>` : ''}`;
+  }
+  // 크게 보기: PC·태블릿·모바일 너비를 바꿔 가며 본다
+  function openPreview(roomId, rel) {
+    const root = $('modalRoot');
+    const html = isHtml(rel);
+    let width = 1440;
+    const render = () => {
+      root.innerHTML = `<div class="modal-bg" data-close-modal><div class="modal preview-modal" role="dialog" aria-modal="true">
+        <div class="mdv-head"><b>${esc(baseName(rel))}</b><span class="spacer"></span>
+          ${html ? `<div class="seg">${[[1440, 'PC'], [820, '태블릿'], [390, '모바일']].map(([w, l]) => `<button type="button" class="${w === width ? 'on' : ''}" data-pw="${w}">${l}</button>`).join('')}</div>` : ''}
+          <a class="btn small" href="${fileUrl(roomId, rel)}" target="_blank" rel="noopener">새 창</a>
+          <a class="btn small" href="${fileUrl(roomId, rel, true)}">내려받기</a>
+          <button class="btn small" data-close-modal type="button">닫기</button></div>
+        <div class="pv-stage" id="pvStage">${html
+          ? `<div class="pv-device" style="--w:${width}px"><iframe src="${fileUrl(roomId, rel)}" sandbox="allow-scripts allow-popups" title="미리보기"></iframe></div>`
+          : `<img src="${fileUrl(roomId, rel)}" alt="${esc(baseName(rel))}">`}</div></div></div>`;
+      fitPreview();
+    };
+    root.onclick = (e) => {
+      if (e.target.matches('[data-close-modal]')) { root.innerHTML = ''; root.onclick = null; return; }
+      const b = e.target.closest('[data-pw]');
+      if (b) { width = Number(b.dataset.pw); render(); }
+    };
+    render();
+  }
+  // PC 너비가 창보다 넓으면 줄여서 맞춘다
+  function fitPreview() {
+    const stage = $('pvStage');
+    const dev = stage?.querySelector('.pv-device');
+    if (!dev) return;
+    const w = parseInt(dev.style.getPropertyValue('--w'), 10);
+    const scale = Math.min(1, (stage.clientWidth - 24) / w);
+    dev.style.transform = `scale(${scale})`;
+    dev.style.height = `${(stage.clientHeight - 24) / scale}px`;
+  }
+  addEventListener('resize', () => fitPreview());
   // 채널 메시지 아래 "답글 N개" (GenTeam처럼 팀 대화는 스레드에)
   function threadChipHtml(m) {
     if (m.threadId) return '';
@@ -732,18 +817,26 @@
     view.innerHTML = '<div class="empty-state">불러오는 중…</div>';
     try {
       const data = await api(`/api/rooms/${encodeURIComponent(r.id)}/files`);
-      const outputs = data.files.filter((f) => f.kind === 'output');
+      const outputs = data.files.filter((f) => f.kind === 'output').map((f) => ({ ...f, st: fileStage(f, null) }));
+      const finals = outputs.filter((f) => f.st.key !== 'work').sort((a, b) => (STAGE_ORDER[a.st.key] - STAGE_ORDER[b.st.key]) || b.createdAt.localeCompare(a.createdAt));
+      const process = outputs.filter((f) => f.st.key === 'work');
       const uploads = data.files.filter((f) => f.kind === 'upload');
-      const rows = (list) => list.map((f) => `<tr>
-          <td>${fileCardHtml(r.id, f)}</td>
+      const visual = finals.filter((f) => isHtml(f.path) || isImage(f.path));
+      const docs = finals.filter((f) => !isHtml(f.path) && !isImage(f.path));
+      const row = (f) => `<tr>
+          <td>${fileCardHtml(r.id, f, f.st)}</td>
           <td class="who">${esc(f.authorId === 'user' ? '나' : state.byId[f.authorId]?.name || '')}</td>
           <td class="when">${esc(timeText(f.createdAt, true))}</td>
-          <td class="size"><a href="${fileUrl(r.id, f.path, true)}">내려받기</a></td></tr>`).join('');
+          <td class="size"><a href="${fileUrl(r.id, f.path, true)}">내려받기</a></td></tr>`;
       view.innerHTML = `<div class="folder">이 방의 폴더: ${esc(data.folder)}<br>팀원들은 이 폴더를 함께 씁니다. 탐색기에서 직접 열어도 됩니다.</div>
-        <h3>팀원이 만든 결과물 · ${outputs.length}</h3>
-        ${outputs.length ? `<table class="file-table">${rows(outputs)}</table>` : '<div class="empty-state" style="margin:20px 0">아직 결과물이 없습니다.</div>'}
+        <h3>최종 결과물 · ${finals.length}</h3>
+        <p class="muted small">채팅에 최종 답으로 올라온 파일입니다. "최종본"이 먼저, 대안은 그다음에 보여요. 누르면 크게 볼 수 있어요.</p>
+        ${visual.length ? `<div class="pv-grid files-grid">${visual.map((f) => previewTileHtml(r.id, f, f.st)).join('')}</div>` : ''}
+        ${docs.length ? `<table class="file-table">${docs.map(row).join('')}</table>` : ''}
+        ${!finals.length ? '<div class="empty-state" style="margin:20px 0">아직 최종 결과물이 없습니다.</div>' : ''}
+        ${process.length ? `<details class="qa process"><summary>작업 과정 파일 · ${process.length} <span class="muted">(스레드에서 만든 중간 결과)</span></summary><table class="file-table">${process.map(row).join('')}</table></details>` : ''}
         <h3>내가 보낸 첨부 · ${uploads.length}</h3>
-        ${uploads.length ? `<table class="file-table">${rows(uploads)}</table>` : '<div class="empty-state" style="margin:20px 0">아직 첨부한 파일이 없습니다.</div>'}`;
+        ${uploads.length ? `<table class="file-table">${uploads.map((f) => row({ ...f, st: { key: 'result', label: '' } })).join('')}</table>` : '<div class="empty-state" style="margin:20px 0">아직 첨부한 파일이 없습니다.</div>'}`;
     } catch (err) {
       view.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
     }
@@ -1448,6 +1541,8 @@
       return;
     }
     if (t.closest('[data-kickoff]')) return openKickoffModal();
+    const pv = t.closest('[data-preview]');
+    if (pv) { e.preventDefault(); return openPreview(pv.dataset.previewRoom, pv.dataset.preview); }
     if (t.closest('[data-persona-new]')) return openPersonaModal(null);
     const pe = t.closest('[data-persona-edit]');
     if (pe) return openPersonaModal(pe.dataset.personaEdit);

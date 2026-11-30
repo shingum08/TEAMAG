@@ -1,0 +1,97 @@
+// 디자인 무작위 시드: 디자이너가 매번 같은 평균값 디자인을 내지 않도록,
+// 작업마다 방향·레이아웃 원형·글꼴 짝·인터랙션·질감을 무작위로 골라 준다. 최근 것과는 겹치지 않게 한다.
+import fs from 'node:fs';
+import path from 'node:path';
+import { PATHS, ensureFolders } from './paths.mjs';
+
+const HISTORY = path.join(PATHS.data, 'design_history.json');
+
+const DIRECTIONS = [
+  '에디토리얼 세리프', '다크 프리미엄', '벤토 그리드', '스위스 타이포', '소프트 미니멀', '미드센추리 그래픽', '리드시트 페이퍼',
+  '모노 정밀 도구', '글래스 그라디언트', '네오 브루탈리즘', '데이터 스토리', '아날로그 하드웨어', '따뜻한 커머스',
+];
+const LAYOUTS = [
+  '비대칭 7:5 분할 히어로 — 제목은 왼쪽 아래, 오른쪽은 큰 그래픽',
+  '풀블리드 초대형 타이포 히어로 — 제목이 화면 너비의 70% 이상',
+  '잡지 표지형 — 큰 표제·호수·목차가 표지처럼 배치',
+  '에디토리얼 2단 칼럼 + 여백의 각주·번호',
+  '벤토 그리드 — 크기가 다른 카드 6~8개',
+  '스티키 스토리텔링 — 왼쪽 화면 고정, 오른쪽 단계 글이 스크롤',
+  '분할 화면 — 왼쪽 고정 소개, 오른쪽만 스크롤',
+  '가로 스크롤 갤러리 섹션을 중간에 하나',
+  '세로 타임라인 흐름 — 굵은 선을 따라 내려가는 구성',
+  '포스터 연작 — 섹션마다 한 장의 포스터처럼 큰 색면',
+];
+const FONT_PAIRS = [
+  ['Noto Serif KR 900 (제목)', 'Pretendard (본문)'],
+  ['Black Han Sans (제목)', 'Pretendard (본문)'],
+  ['Gowun Batang 700 (제목)', 'Pretendard (본문)'],
+  ['Hahmlet 700 (제목)', 'Pretendard (본문)'],
+  ['Nanum Myeongjo 800 + 영문 Fraunces 이탤릭 (제목)', 'Pretendard (본문)'],
+  ['IBM Plex Sans KR 700 (제목)', 'IBM Plex Sans KR 400 + IBM Plex Mono 숫자 (본문)'],
+  ['Do Hyeon + 영문 Bebas Neue (제목)', 'Pretendard (본문)'],
+  ['Gothic A1 900 + 영문 Space Grotesk (제목)', 'Gothic A1 (본문)'],
+  ['Song Myung (제목)', 'Noto Sans KR (본문)'],
+  ['Orbit + 영문 Syne (제목)', 'Pretendard (본문)'],
+  ['영문 Playfair Display + Noto Serif KR (제목)', 'Noto Sans KR (본문)'],
+  ['영문 Instrument Serif + Gowun Batang (제목)', 'Pretendard (본문)'],
+];
+const INTERACTIONS = [
+  '커서를 따라 빛나는 스포트라이트', '스크롤 순차 등장', '스크롤 진행 바', '고정 스토리텔링', '패럴랙스 도형', '자석 버튼',
+  '3D 기울어지는 카드', '제목 한 글자씩 등장', '숫자 올라가기', '끝없이 흐르는 띠(마키)', '나만의 커서', '가로로 흐르는 섹션', '섹션별 배경색 전환',
+];
+const TEXTURES = [
+  '그레인(필름 질감)', '손그림 SVG 밑줄·동그라미', '큰 번호 타이포(01·02)', '얇은 그리드 라인 배경', '대각선 섹션 경계',
+  '스탬프·스티커 라벨', '세로 쓰기 라벨', '듀오톤 도형으로 사진 대체', '종이 접힌 자국·테이프', '점선 악보·오선 모티프',
+];
+const ACCENT_HUES = ['버밀리언', '코발트', '올리브', '머스터드', '버건디', '틸', '라일락', '라임', '코럴', '먹색 단색'];
+
+const pick = (arr, avoid = []) => {
+  const pool = arr.filter((x) => !avoid.includes(x));
+  const list = pool.length ? pool : arr;
+  return list[Math.floor(Math.random() * list.length)];
+};
+const pickN = (arr, n) => [...arr].sort(() => Math.random() - 0.5).slice(0, n);
+
+function readHistory() {
+  try {
+    return JSON.parse(fs.readFileSync(HISTORY, 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+export function newDesignSeed() {
+  const hist = readHistory();
+  const recent = (k) => hist.slice(-6).map((h) => h[k]);
+  const seed = {
+    direction: pick(DIRECTIONS, recent('direction')),
+    layout: pick(LAYOUTS, recent('layout')),
+    fonts: pick(FONT_PAIRS.map((f) => f.join(' + ')), recent('fonts')),
+    interactions: pickN(INTERACTIONS, 2),
+    texture: pick(TEXTURES, recent('texture')),
+    accent: pick(ACCENT_HUES, recent('accent')),
+    at: new Date().toISOString(),
+  };
+  try {
+    ensureFolders();
+    fs.writeFileSync(HISTORY, JSON.stringify([...hist, seed].slice(-30), null, 2), 'utf8');
+  } catch {
+    /* 기록 실패는 무시 */
+  }
+  return seed;
+}
+
+export function designSeedNote() {
+  const s = newDesignSeed();
+  return [
+    '[이번 작업의 무작위 디자인 시드 — 평균값 디자인을 피하기 위한 출발점]',
+    `- 방향: ${s.direction} (스타일_DNA.md 참고)`,
+    `- 레이아웃 원형: ${s.layout}`,
+    `- 글꼴 짝: ${s.fonts} — 반드시 <link>로 불러온다`,
+    `- 강조색 계열: ${s.accent}`,
+    `- 인터랙션: ${s.interactions.join(', ')} (인터랙션_레시피.md)`,
+    `- 질감·디테일: ${s.texture}`,
+    '시안 3개 중 "차별화 방향"은 이 시드를 그대로 따른다. 나머지 두 방향도 레이아웃 원형이 서로 달라야 한다. 브리프와 정면으로 어긋나는 항목만 바꾸고, 바꾼 이유를 적는다.',
+  ].join('\n');
+}

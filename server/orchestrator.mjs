@@ -10,6 +10,7 @@ import { ask, toolsFor, getLastRateLimit } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { getPrefs } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
+import { designSeedNote } from './designSeed.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -164,7 +165,9 @@ function roomNote(room, member, roomMembers) {
     ...(caps.includes('shot')
       ? [
           `- 화면 캡처: Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 열어 본다. PC는 1440 3000, 모바일은 390 2400 정도.`,
-          `- 디자인 참고 라이브러리: ${path.join(LIBRARY_DIR, 'design', '스타일_DNA.md')} (방향·팔레트·글꼴 불러오기 규칙)`,
+          `- 디자인 참고 라이브러리 (${path.join(LIBRARY_DIR, 'design')}): 스타일_DNA.md(방향·팔레트·글꼴 불러오기), 인터랙션_레시피.md(커서 스포트라이트·스크롤 등장 등 코드), AI티_피하기.md(평범한 AI 디자인 피하기·쓸 수 있는 템플릿)`,
+          '',
+          designSeedNote(),
         ]
       : []),
     '- PPT·Word·Excel 원본 파일 생성은 아직 연결되지 않았다. HTML(시안·슬라이드), Markdown(문서), CSV(표), SVG(그림), 코드 파일로 만든다. 디자인 시안은 브라우저에서 바로 열리는 HTML 한 파일로 만든다.',

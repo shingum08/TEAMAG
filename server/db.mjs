@@ -249,7 +249,9 @@ export function roomFiles(roomId) {
     .map(rowToMessage);
   const out = new Map();
   for (const m of rows) {
-    for (const f of m.files) if (!out.has(f.path)) out.set(f.path, { ...f, kind: 'output', authorId: m.authorId, messageId: m.id, createdAt: m.createdAt });
+    // stage: 채널에 올라간 최종 답의 파일 = final, 스레드(작업 과정)의 파일 = process
+    const stage = m.threadId ? 'process' : 'final';
+    for (const f of m.files) if (!out.has(f.path)) out.set(f.path, { ...f, kind: 'output', stage, finalReport: m.meta?.project === 'final', authorId: m.authorId, messageId: m.id, threadId: m.threadId, createdAt: m.createdAt });
     for (const a of m.attachments) if (!out.has(a.path)) out.set(a.path, { ...a, kind: 'upload', authorId: 'user', messageId: m.id, createdAt: m.createdAt });
   }
   return [...out.values()];

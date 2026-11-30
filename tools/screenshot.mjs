@@ -79,7 +79,9 @@ const args = [
   url,
 ];
 if (process.platform === 'linux') args.unshift('--no-sandbox');
-const r = spawnSync(browser, args, { timeout: 60000, encoding: 'utf8' });
+let r = spawnSync(browser, args, { timeout: 60000, encoding: 'utf8' });
+// 실시간 연결이 계속 열려 있는 페이지는 기다리기 설정 때문에 캡처가 안 될 수 있다 → 기다리기 없이 한 번 더
+if (!fs.existsSync(out)) r = spawnSync(browser, args.filter((a) => !a.startsWith('--virtual-time-budget')), { timeout: 60000, encoding: 'utf8' });
 try {
   fs.rmSync(profile, { recursive: true, force: true });
 } catch {
