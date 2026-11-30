@@ -759,29 +759,88 @@
   function openKickoffModal() {
     const r = room();
     const root = $('modalRoot');
+    // 입력창에 이미 올려 둔 첨부가 있으면 킥오프로 가져온다.
+    const files = (state.attach[r.id] || []).filter((a) => !a.uploading).map((a) => ({ ...a }));
     root.innerHTML = `<div class="modal-bg" data-close-modal>
-      <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal kick-modal" role="dialog" aria-modal="true">
         <h3>킥오프 회의 열기</h3>
         <label class="field" for="kickGoal">이번 프로젝트에서 이루고 싶은 것</label>
         <textarea id="kickGoal" rows="4" placeholder="예: 재즈 즉흥연주 연습 앱의 앱스토어 출시 준비. 랜딩 페이지 시안, 가격 정책, 출시 홍보 계획까지"></textarea>
+        <label class="field">참고 파일 <span class="muted" style="font-weight:400">기획서, 캡처, 참고 디자인 등. 팀장이 먼저 읽고 질문합니다.</span></label>
+        <div class="kick-drop" id="kickDrop">
+          <div class="att-row" id="kickFiles"></div>
+          <input type="file" id="kickFileInput" multiple hidden>
+          <button class="btn small" id="kickAttachBtn" type="button">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;margin-right:4px"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>파일 첨부</button>
+          <span class="muted small">여기로 끌어다 놓거나 Ctrl+V로 붙여 넣어도 됩니다 · 최대 10개, 각 25MB</span>
+        </div>
         <p class="note">1) 이 방 팀원 중 필요한 파트가 질문합니다 → 2) 한 번에 답하면 팀장이 브리프·작업 보드·팀원별 모델(난이도·중요도 판단)을 짭니다 → 3) 승인하시면 시작하고, 검수는 마지막에 한 번만 합니다.</p>
         <p class="note">참여 팀원: ${esc(roomMembers(r).map((m) => m.name).join(', '))}</p>
         <div class="actions"><button class="btn" data-close-modal type="button">취소</button><button class="btn primary" data-kick-start type="button">킥오프 시작</button></div>
       </div></div>`;
+    const renderKickFiles = () => {
+      $('kickFiles').innerHTML = files.map((a, i) => `<span class="att-chip">${esc(a.name)} ${a.uploading ? '(올리는 중…)' : `(${sizeText(a.size)})`}
+        <button type="button" data-kick-remove="${i}" aria-label="첨부 빼기">×</button></span>`).join('');
+    };
+    const upload = async (list) => {
+      for (const file of list) {
+        if (files.length >= 10) { toast('킥오프 첨부는 10개까지입니다.'); break; }
+        if (file.size > 25 * 1024 * 1024) { toast(`${file.name}: 25MB 이하 파일만 첨부할 수 있습니다.`); continue; }
+        const item = { name: file.name || '붙여넣은 이미지.png', size: file.size, uploading: true };
+        files.push(item);
+        renderKickFiles();
+        try {
+          const data = await api(`/api/rooms/${encodeURIComponent(r.id)}/upload`, {
+            method: 'POST',
+            headers: { ...HDR, 'X-Filename': encodeURIComponent(item.name) },
+            body: file,
+          });
+          Object.assign(item, { path: data.path, size: data.size, uploading: false });
+        } catch (err) {
+          files.splice(files.indexOf(item), 1);
+          toast(`${item.name}: ${err.message}`);
+        }
+        if ($('kickFiles')) renderKickFiles();
+      }
+    };
+    renderKickFiles();
+    $('kickAttachBtn').onclick = () => $('kickFileInput').click();
+    $('kickFileInput').onchange = (e) => { upload([...e.target.files]); e.target.value = ''; };
+    const drop = root.querySelector('.kick-modal');
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); $('kickDrop').classList.add('over'); });
+    drop.addEventListener('dragleave', (e) => { if (!drop.contains(e.relatedTarget)) $('kickDrop').classList.remove('over'); });
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      $('kickDrop').classList.remove('over');
+      if (e.dataTransfer?.files?.length) upload([...e.dataTransfer.files]);
+    });
+    drop.addEventListener('paste', (e) => {
+      const pasted = [...(e.clipboardData?.files || [])];
+      if (pasted.length) { e.preventDefault(); upload(pasted); }
+    });
     root.onclick = async (e) => {
       if (e.target.matches('[data-close-modal]')) { root.innerHTML = ''; root.onclick = null; return; }
+      const rm = e.target.closest('[data-kick-remove]');
+      if (rm) { files.splice(Number(rm.dataset.kickRemove), 1); renderKickFiles(); return; }
       if (e.target.closest('[data-kick-start]')) {
         const goal = $('kickGoal').value.trim();
         if (!goal) { toast('프로젝트 목표를 적어 주세요.'); return; }
-        e.target.disabled = true;
+        if (files.some((a) => a.uploading)) { toast('파일을 올리는 중입니다. 잠시 후 눌러 주세요.'); return; }
+        const btn = e.target.closest('[data-kick-start]');
+        btn.disabled = true;
         try {
-          const data = await post(`/api/rooms/${encodeURIComponent(r.id)}/project/kickoff`, { goal });
+          const data = await post(`/api/rooms/${encodeURIComponent(r.id)}/project/kickoff`, {
+            goal,
+            attachments: files.map((a) => ({ name: a.name, path: a.path })),
+          });
           state.projects[r.id] = data.project;
+          state.attach[r.id] = []; // 입력창에서 가져온 첨부는 킥오프로 보냈다
           root.innerHTML = '';
           root.onclick = null;
           state.tab = 'chat';
           renderMain('bottom');
-        } catch (err) { toast(err.message); e.target.disabled = false; }
+        } catch (err) { toast(err.message); btn.disabled = false; }
       }
     };
     setTimeout(() => $('kickGoal')?.focus(), 30);

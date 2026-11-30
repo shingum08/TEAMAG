@@ -10,7 +10,7 @@ import * as db from './db.mjs';
 import { ask } from './claude.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { broadcast } from './events.mjs';
-import { ensureRoomDir } from './workspace.mjs';
+import { ensureRoomDir, insideDir } from './workspace.mjs';
 import { startLeaderTask } from './orchestrator.mjs';
 
 const LEADER_ID = 'leader';
@@ -107,15 +107,38 @@ function roster(members) {
   return members.map((m) => `- ${m.id}: ${m.name} (${m.role})`).join('\n');
 }
 
-async function leaderJson(roomId, leader, note, message) {
+// 첨부 파일 목록을 프롬프트용 글로
+function attachmentNote(p) {
+  const list = p?.attachments || [];
+  if (!list.length) return '';
+  return `\n\n[사용자가 킥오프에 첨부한 파일]\n${list.map((a) => `- ${a.path} (${a.name})`).join('\n')}\nRead 도구로 모두 열어 내용을 확인한 뒤 판단한다. 이미지·PDF도 Read로 볼 수 있다. 파일에서 이미 알 수 있는 것은 다시 묻지 않는다.`;
+}
+
+async function leaderJson(roomId, leader, note, message, { readFiles = false } = {}) {
   const controller = new AbortController();
   generating.set(roomId, controller);
+  // 첨부 파일이 있으면 방 폴더 안의 파일 읽기만 허락한다.
+  const room = db.getRoom(roomId);
+  const base = room ? ensureRoomDir(room) : null;
+  const fileTools = readFiles && base
+    ? {
+        tools: ['Read', 'Glob', 'Grep'],
+        cwd: base,
+        maxTurns: 15,
+        canUseTool: async (name, input) => {
+          const target = input?.file_path ?? input?.path;
+          return ['Read', 'Glob', 'Grep'].includes(name) && insideDir(base, target)
+            ? { behavior: 'allow', updatedInput: input }
+            : { behavior: 'deny', message: '킥오프 단계에서는 방 폴더의 첨부 파일만 읽을 수 있습니다.' };
+        },
+      }
+    : { tools: [] };
   try {
     const reply = await ask({
       systemPrompt: buildSystemPrompt(leader, { stageNote: note }),
       message,
       model: leader.model,
-      tools: [],
+      ...fileTools,
       memberId: leader.id,
       memberName: leader.name,
       signal: controller.signal,
@@ -128,7 +151,7 @@ async function leaderJson(roomId, leader, note, message) {
 }
 
 // ---------- 1) 킥오프 ----------
-export function startKickoff(roomId, goalText) {
+export function startKickoff(roomId, goalText, attachments = []) {
   const goal = str(goalText, 4000);
   if (!goal) throw httpError(400, '프로젝트 목표를 적어 주세요.');
   const { leader, members } = roomContext(roomId);
@@ -137,7 +160,9 @@ export function startKickoff(roomId, goalText) {
   if (cur && cur.status === 'running') throw httpError(409, '진행 중인 프로젝트가 있습니다. 먼저 마치거나 최종 검수를 진행해 주세요.');
 
   db.startProject(roomId, { title: goal.slice(0, 30), goal });
-  postUser(roomId, `[킥오프] ${goal}`);
+  const started = db.updateProject(roomId, { attachments });
+  const kmsg = db.addMessage({ roomId, authorKind: 'user', text: `[킥오프] ${goal}`, attachments });
+  broadcast('message', kmsg);
   emit(roomId);
 
   const note = [
@@ -145,7 +170,7 @@ export function startKickoff(roomId, goalText) {
     '지금은 일을 시작하기 전 킥오프 회의다. 초안부터 높은 품질이 나오도록, 각 파트가 작업 전에 사용자에게 꼭 물어야 할 질문을 모은다.',
     '각 파트의 전문가 입장에서 생각하라. 예: 디자이너는 대상·분위기·참고 브랜드·형식, 마케팅은 타깃·채널·톤, 법률은 사업 형태·지역, 개발은 플랫폼·기존 코드.',
   ].join('\n');
-  const message = `[프로젝트 목표 (사용자)]\n${goal}\n\n[이 방 팀원]\n${roster(members)}\n\n[할 일]
+  const message = `[프로젝트 목표 (사용자)]\n${goal}${attachmentNote(started)}\n\n[이 방 팀원]\n${roster(members)}\n\n[할 일]
 이 프로젝트에 필요한 파트만 골라 질문을 모아라.
 - 실제로 일할 파트만 질문한다. 관련 없는 팀원은 뺀다.
 - 파트당 1~3개, 전체 최대 12개. 답에 따라 결과물이 크게 달라지는 것만 묻는다. 겹치는 질문은 하나로 합친다.
@@ -156,7 +181,7 @@ export function startKickoff(roomId, goalText) {
 
   (async () => {
     try {
-      const { data, reply } = await leaderJson(roomId, leader, note, message);
+      const { data, reply } = await leaderJson(roomId, leader, note, message, { readFiles: attachments.length > 0 });
       const valid = new Set(members.map((m) => m.id));
       const perMember = {};
       const questions = (Array.isArray(data.questions) ? data.questions : [])
@@ -226,11 +251,11 @@ function makePlan(roomId, feedback) {
     ? `\n\n[이전 계획]\nbrief 앞부분: ${String(p.brief || '').slice(0, 1500)}\ntasks: ${JSON.stringify(p.tasks || [])}\nmodels: ${JSON.stringify((p.models || []).map(({ memberId, model }) => ({ memberId, model })))}\n\n[사용자 수정 요청]\n${feedback}\n이 요청을 반영해 계획 전체를 다시 낸다.`
     : '';
   const note = '[킥오프 결과로 계획 세우기]\n지금은 킥오프 답변을 받아 실행 계획을 세우는 단계다. 이 계획은 사용자 승인 후 그대로 실행된다.';
-  const message = `[프로젝트 목표]\n${p.goal}\n\n[킥오프 질문과 사용자 답변]\n${qa}\n\n[이 방 팀원]\n${roster(members)}\n\n[고를 수 있는 모델]
+  const message = `[프로젝트 목표]\n${p.goal}${attachmentNote(p)}\n\n[킥오프 질문과 사용자 답변]\n${qa}\n\n[이 방 팀원]\n${roster(members)}\n\n[고를 수 있는 모델]
 ${models.map((m) => `- ${m.key}: ${m.desc}, 사용량 ${m.usage}`).join('\n')}${prev}
 
 [할 일]
-1. brief: 모든 팀원이 따를 프로젝트 브리프(Markdown). 목표, 대상, 결과물과 형식, 톤·스타일, 반드시 지킬 것, 하지 말 것, 마감, 결정사항을 담는다. 사용자가 비워 둔 항목은 기본값으로 정하고 "(기본값)"이라고 표시한다.
+1. brief: 모든 팀원이 따를 프로젝트 브리프(Markdown). 목표, 대상, 결과물과 형식, 톤·스타일, 반드시 지킬 것, 하지 말 것, 마감, 결정사항을 담는다. 사용자가 비워 둔 항목은 기본값으로 정하고 "(기본값)"이라고 표시한다. 첨부 파일이 있으면 "참고 자료" 항목에 파일 경로와 핵심 내용을 적는다.
 2. tasks: 작업 보드. 작업 3~8개. 각 작업은 담당 1명(owner, 팀원 id), 결과물(deliverable: 형식과 파일 이름), 완료 기준(done), 선행 작업(dependsOn). 꼭 필요한 팀원만 쓴다. 마지막 작업은 팀장의 결과 취합이다.
 3. models: 팀장(leader)과 작업을 맡은 팀원 각각의 업무 난이도(1~5)와 중요도(1~5)를 판단해 모델을 고른다.
    - 난이도와 중요도가 모두 3 이하면 sonnet.
@@ -243,7 +268,7 @@ ${models.map((m) => `- ${m.key}: ${m.desc}, 사용량 ${m.usage}`).join('\n')}${
 
   (async () => {
     try {
-      const { data, reply } = await leaderJson(roomId, leader, note, message);
+      const { data, reply } = await leaderJson(roomId, leader, note, message, { readFiles: (p.attachments || []).length > 0 });
       const valid = new Set(members.map((m) => m.id));
       const allowed = new Set(models.map((m) => m.key));
       const tasks = (Array.isArray(data.tasks) ? data.tasks : [])
@@ -351,6 +376,7 @@ export function projectNote(roomId, memberId) {
   const lines = [
     `[진행 중인 프로젝트: ${p.title}]`,
     `- 브리프 전문은 방 폴더의 ${BRIEF_FILE} 파일에 있다. 모든 결과물은 브리프를 따른다.`,
+    ...(p.attachments?.length ? [`- 사용자가 킥오프에 첨부한 참고 파일: ${p.attachments.map((a) => a.path).join(', ')} (필요하면 Read로 연다)`] : []),
     brief.length > 3500 ? `${brief.slice(0, 3500)}\n…(이하 ${BRIEF_FILE} 참고)` : brief,
     '',
     '[작업 보드]',

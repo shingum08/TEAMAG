@@ -261,7 +261,15 @@ async function route(req, res) {
       if (action === 'project') {
         const body = await readJson(req);
         const step = parts[4];
-        if (step === 'kickoff') return sendJson(res, 200, { project: projects.startKickoff(room.id, body.goal) });
+        if (step === 'kickoff') {
+          const base = ensureRoomDir(room);
+          const attachments = (Array.isArray(body.attachments) ? body.attachments : [])
+            .slice(0, 10)
+            .map((a) => ({ name: String(a.name || path.basename(String(a.path || ''))), path: String(a.path || '') }))
+            .filter((a) => a.path.startsWith(`${UPLOADS_DIR}/`) && fileInfo(base, a.path))
+            .map((a) => ({ ...a, size: fileInfo(base, a.path).size }));
+          return sendJson(res, 200, { project: projects.startKickoff(room.id, body.goal, attachments) });
+        }
         if (step === 'answers') return sendJson(res, 200, { project: projects.submitAnswers(room.id, body.answers || {}) });
         if (step === 'replan') return sendJson(res, 200, { project: projects.replan(room.id, body.feedback) });
         if (step === 'approve') return sendJson(res, 200, { project: projects.approvePlan(room.id, body.models || {}) });
