@@ -39,7 +39,7 @@ const DELEGATE_MAX_TURNS = 20;
 const HEAVY_MAX_TURNS = 40; // 디자이너(화면 캡처)·개발처럼 단계가 많은 팀원
 const CONTINUE_MAX_TURNS = 15; // 단계 한도에 닿았을 때 한 번 더 주는 마무리 단계
 const LEADER_MAX_TURNS = 12; // 팀장의 한 번 호출 안 단계 수
-// 단체방 일반 대화에서 팀장은 요청을 나누고 정리만 하므로 Sonnet으로 충분하다 (프로젝트에서는 승인된 모델)
+// 팀장 모델·노력은 왼쪽 아래 팀 운영 설정을 따른다 (프로젝트에서는 승인된 모델)
 // 원칙 1: 팀장이 중심 — 기본 Opus·노력 높음 (왼쪽 아래 설정에서 바꿀 수 있다)
 const leaderChatModel = () => gradeModel(getPrefs().leaderModel) || settings.leaderModel || 'opus';
 const leaderEffort = () => getPrefs().leaderEffort || 'high';
