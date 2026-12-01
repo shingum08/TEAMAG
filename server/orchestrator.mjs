@@ -38,6 +38,7 @@ const DELEGATE_MODEL = 'sonnet';
 const DELEGATE_MAX_TURNS = 20;
 const HEAVY_MAX_TURNS = 40; // 디자이너(화면 캡처)·개발처럼 단계가 많은 팀원
 const CONTINUE_MAX_TURNS = 15; // 단계 한도에 닿았을 때 한 번 더 주는 마무리 단계
+const LEADER_MAX_TURNS = 12; // 팀장의 한 번 호출 안 단계 수
 // 단체방 일반 대화에서 팀장은 요청을 나누고 정리만 하므로 Sonnet으로 충분하다 (프로젝트에서는 승인된 모델)
 // 원칙 1: 팀장이 중심 — 기본 Opus·노력 높음 (왼쪽 아래 설정에서 바꿀 수 있다)
 const leaderChatModel = () => gradeModel(getPrefs().leaderModel) || settings.leaderModel || 'opus';
@@ -175,7 +176,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
     ...(caps.includes('shot')
       ? [
           `- 화면 캡처: Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 열어 본다. PC는 1440 3000, 모바일은 390 2400 정도.`,
-          `- 디자인 참고 라이브러리 (${path.join(LIBRARY_DIR, 'design')}): 스타일_DNA.md(방향·팔레트·글꼴 불러오기), 트렌드_레퍼런스.md(입체감·색 조합·계절 팔레트·포맷 규격·흰색 미니멀), 인터랙션_레시피.md(커서 스포트라이트·스크롤 등장 등 코드), AI티_피하기.md(평범한 AI 디자인 피하기·쓸 수 있는 템플릿)`,
+          `- 디자인 참고 라이브러리 (${path.join(LIBRARY_DIR, 'design')}): 스타일_DNA.md(방향·팔레트·글꼴 불러오기), 표현_레시피.md(메탈릭·네온·3D 글자, 컨셉 소품, 5~7색 팔레트, 포스터 구성 — 먼저 읽을 것), 트렌드_레퍼런스.md(입체감·계절 팔레트·포맷 규격), 인터랙션_레시피.md(커서 스포트라이트·스크롤 등장 등 코드), AI티_피하기.md(평범한 AI 디자인 피하기·쓸 수 있는 템플릿)`,
           // 무작위 시드는 혼자 작업할 때와 각자 시안 단계에만 (함께 만들기는 발산 지시 안에 슬롯별로 넣는다)
           ...(!opts.jam || opts.jam === 'direction' ? ['', designSeedNote(opts.jam ? 'jam' : 'solo')] : []),
         ]
@@ -441,7 +442,8 @@ async function runJob(job) {
       maxTurns:
         o.continueTurns ||
         o.maxTurns ||
-        (member.capabilities.includes('shot') || member.capabilities.includes('code') ? HEAVY_MAX_TURNS : delegated ? DELEGATE_MAX_TURNS : undefined),
+        // 팀장(Opus·높음)은 판단과 정리가 일이라 단계를 짧게 묶는다 — 파일을 오래 뒤지면 사용량이 크게 는다
+        (member.id === LEADER_ID ? LEADER_MAX_TURNS : member.capabilities.includes('shot') || member.capabilities.includes('code') ? HEAVY_MAX_TURNS : delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
       onStart: () => {
         job.status = 'running';

@@ -7,8 +7,9 @@ import { PATHS, ensureFolders } from './paths.mjs';
 const HISTORY = path.join(PATHS.data, 'design_history.json');
 
 const DIRECTIONS = [
-  '에디토리얼 세리프', '다크 프리미엄', '벤토 그리드', '스위스 타이포', '소프트 미니멀', '미드센추리 그래픽', '리드시트 페이퍼',
-  '모노 정밀 도구', '글래스 그라디언트', '네오 브루탈리즘', '데이터 스토리', '아날로그 하드웨어', '따뜻한 커머스',
+  // 사용자가 원하는 다채롭고 컨셉이 분명한 방향을 늘리고, 반복되던 차분한 방향(소프트 미니멀·리드시트 페이퍼)은 뺐다
+  '크롬 세일 포스터', '금박 초대장', '네온 나이트', '홀로그램 Y2K', '컬러 블록 팝', '레트로 팝 포스터', '스포츠 에너지 3D 타이포',
+  '시즌 이벤트 장면', '다크 프리미엄', '네오 브루탈리즘', '미드센추리 그래픽', '아날로그 하드웨어', '따뜻한 커머스', '스위스 타이포',
 ];
 const LAYOUTS = [
   '비대칭 7:5 분할 히어로 — 제목은 왼쪽 아래, 오른쪽은 큰 그래픽',
@@ -23,6 +24,9 @@ const LAYOUTS = [
   '포스터 연작 — 섹션마다 한 장의 포스터처럼 큰 색면',
 ];
 const FONT_PAIRS = [
+  ['영문 Great Vibes 필기체 + Black Han Sans (제목, 겹쳐 쓰기)', 'Pretendard (본문)'],
+  ['영문 Pinyon Script 필기체 + Do Hyeon (제목, 겹쳐 쓰기)', 'Pretendard (본문)'],
+  ['Black Han Sans + 영문 Anton (제목, 3D 두께·크롬 효과용)', 'Pretendard (본문)'],
   ['Noto Serif KR 900 (제목)', 'Pretendard (본문)'],
   ['Black Han Sans (제목)', 'Pretendard (본문)'],
   ['Gowun Batang 700 (제목)', 'Pretendard (본문)'],

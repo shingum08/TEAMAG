@@ -117,7 +117,7 @@ function parseSpec(text) {
   return {
     name: pick(/방향\s*이름\s*[:：]([^\n]*)/).slice(0, 40) || '이름 없는 방향',
     concept: pick(/한\s*줄\s*컨셉\s*[:：]([^\n]*)/).slice(0, 120),
-    palette: (paletteLine.match(/#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b/g) || []).slice(0, 4),
+    palette: (paletteLine.match(/#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b/g) || []).slice(0, 7),
     fonts: pick(/글꼴\s*[:：]([^\n]*)/).slice(0, 80),
     risk: pick(/실패할\s*위험\s*[:：]([^\n]*)/).slice(0, 120),
     wire: (t.match(/[┌╭][\s\S]*?[┘╯]/) || [''])[0].slice(0, 1200),
@@ -307,7 +307,7 @@ export async function runDesignRelay(roomId, { designers, brief, chain, finalInt
   if (!fs.existsSync(path.join(base, F.tokens))) fs.writeFileSync(path.join(base, F.tokens), ':root{}\n', 'utf8');
 
   // 결정적 검사 → 실패하면 골격 담당이 1회 고친다
-  let fails = failedChecks(read(base, F.canvas));
+  let fails = failedChecks(read(base, F.canvas), read(base, F.tokens));
   if (fails.length) {
     console.log(`RELAY 검사 실패 → 1회 재작업: ${fails.map((f) => f.id).join(', ')}`);
     await guardTask(base, {
@@ -318,7 +318,7 @@ export async function runDesignRelay(roomId, { designers, brief, chain, finalInt
         }),
     });
     if (stopped()) return STOP;
-    fails = failedChecks(read(base, F.canvas));
+    fails = failedChecks(read(base, F.canvas), read(base, F.tokens));
     if (fails.length) console.log(`RELAY 검사 재실패(통과 처리): ${fails.map((f) => f.id).join(', ')}`);
   }
   if (!fs.existsSync(path.join(base, F.shot(0)))) await serverShot(base, F.canvas, F.shot(0));
@@ -415,7 +415,7 @@ export async function runDesignRelay(roomId, { designers, brief, chain, finalInt
   if (!finalHtml.trim()) throw new Error('최종 캔버스가 비었습니다.');
   fs.writeFileSync(path.join(base, F.final), finalHtml, 'utf8');
   db.setDesignFinal(stamp, F.final);
-  const finalFails = failedChecks(read(base, F.canvas)).filter((c) => c.id !== 'tokens-link');
+  const finalFails = failedChecks(read(base, F.canvas), read(base, F.tokens)).filter((c) => c.id !== 'tokens-link');
   if (finalFails.length) console.log(`RELAY 최종 검사 경고: ${finalFails.map((f) => f.id).join(', ')}`);
   if (!fs.existsSync(path.join(base, F.pc))) await serverShot(base, F.final, F.pc, 1440, 2400);
   if (!fs.existsSync(path.join(base, F.mobile))) await serverShot(base, F.final, F.mobile, 390, 2400);
