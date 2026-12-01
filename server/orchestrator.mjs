@@ -12,6 +12,7 @@ import { getPrefs } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
 import { designSeedNote } from './designSeed.mjs';
 import { runDesignRelay } from './designRelay.mjs';
+import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -38,7 +39,9 @@ const DELEGATE_MAX_TURNS = 20;
 const HEAVY_MAX_TURNS = 40; // 디자이너(화면 캡처)·개발처럼 단계가 많은 팀원
 const CONTINUE_MAX_TURNS = 15; // 단계 한도에 닿았을 때 한 번 더 주는 마무리 단계
 // 단체방 일반 대화에서 팀장은 요청을 나누고 정리만 하므로 Sonnet으로 충분하다 (프로젝트에서는 승인된 모델)
-const leaderChatModel = () => settings.leaderModel || 'sonnet';
+// 원칙 1: 팀장이 중심 — 기본 Opus·노력 높음 (왼쪽 아래 설정에서 바꿀 수 있다)
+const leaderChatModel = () => gradeModel(getPrefs().leaderModel) || settings.leaderModel || 'opus';
+const leaderEffort = () => getPrefs().leaderEffort || 'high';
 // 디자이너가 쓰는 도구와 참고 자료
 export const SHOT_SCRIPT = path.join(PATHS.root, 'tools', 'screenshot.mjs');
 const LIBRARY_DIR = path.join(PATHS.root, 'library');
@@ -196,7 +199,12 @@ function roomNote(room, member, roomMembers, opts = {}) {
     );
     if (member.id === LEADER_ID) {
       lines.push(
-        '- 너는 팀장이다. 회의를 이끈다. 요청이 여러 분야에 걸치면 필요한 팀원만 골라 @멘션으로 의견이나 자료를 요청한다 (짧은 코멘트를 받는다).',
+        '- 너는 팀장이다. 이 팀의 중심이다. 요청을 깊이 이해하고, 무엇을 만들지·누가 만들지·어떤 수준으로 만들지 설계한다.',
+        '- 새 요청에는 팀원들이 먼저 "토픽 공유"로 짧은 판단을 남긴다. 판단은 모두가 하지만, 실제 결과물을 낼 팀원은 네가 정한다. 혼자 답할 수 있으면 아무도 부르지 않는다.',
+        '- 일을 맡길 때는 @멘션으로 대상·목적·완료 기준을 구체적으로 쓴다.',
+        gradeGuide(),
+        '- 같은 분야 팀원을 2명 이상 부르면 자동으로 협업한다: 방향·뼈대를 글로 논의 → 가장 좋은 방향 1명이 진행 → 나머지는 보조·평가·피드백·개선. 방향이 열려 있고 품질이 중요할 때만 여럿을 부른다.',
+        '- 결과를 낸 팀원이 2명 이상이면 서로의 결과에 @멘션 댓글을 주고받고 반영한 뒤 너에게 돌아온다.',
         '- 팀원 의견이 돌아오면 서로 다른 의견을 조율해 사용자에게 보일 최종 보고 하나로 정리한다. 팀원 답을 그대로 나열하지 않는다. 사용자가 정해야 할 것이 있으면 질문 하나로 끝낸다.',
         '- 긴 문서나 여러 파트의 결과물이 필요한 일이면 사용자에게 방 위쪽의 "킥오프"로 프로젝트를 시작하자고 제안한다 (회의 → 섹션 작성 → 상호 피드백 → 보고서 1개).',
       );
@@ -227,7 +235,7 @@ function instructionFor(job, people) {
   }
   if (job.reason === 'resume') {
     const names = job.waitedFor.map((id) => people[id]?.name || id).join(', ');
-    return `[이어서 할 일]\n네가 맡긴 팀원(${names})의 답이 모두 도착했다(위 대화 참고). 결과를 바탕으로 이어서 마무리하라.`;
+    return `[이어서 할 일]\n네가 맡긴 팀원(${names})의 답이 모두 도착했다(위 대화 참고). 결과를 바탕으로 이어서 마무리하라.${job.opts.resumeNote ? `\n${job.opts.resumeNote}` : ''}`;
   }
   return '[너에게 온 일]\n위 대화의 마지막 사용자 메시지에 답하라.';
 }
@@ -342,16 +350,7 @@ function finishDelegation(job) {
     const people = membersById();
     const delegator = people[job.delegatorId];
     const room = db.getRoom(chain.roomId);
-    if (delegator && room && room.memberIds.includes(delegator.id)) {
-      const extraFiles = chain.jamFiles || []; // 먼저 끝난 디자인 잼의 결과물도 함께 보고에 붙인다
-      chain.jamFiles = [];
-      schedule(chain, delegator, {
-        reason: 'resume',
-        triggerId: job.resultMessageId,
-        waitedFor: job.siblings || [job.memberId],
-        opts: extraFiles.length ? { extraFiles } : {},
-      });
-    }
+    if (delegator && room && room.memberIds.includes(delegator.id)) afterReturned(chain, delegator, job.resultMessageId, job.siblings || [job.memberId]);
   }
 }
 
@@ -367,10 +366,38 @@ function releaseWaiters(chain, delegatorId, ids, resultMessageId, files = [], al
   const delegator = membersById()[delegatorId];
   const room = db.getRoom(chain.roomId);
   if (!delegator || !room || !room.memberIds.includes(delegator.id)) return;
-  chain.maxRuns = Math.max(chain.maxRuns || settings.maxAgentRunsPerRequest, chain.runs + 1);
-  const extraFiles = chain.jamFiles;
-  chain.jamFiles = [];
-  schedule(chain, delegator, { reason: 'resume', triggerId: resultMessageId, waitedFor: allIds, opts: extraFiles.length ? { extraFiles } : {} });
+  afterReturned(chain, delegator, resultMessageId, allIds);
+}
+
+function addBatchResult(chain, delegatorId, result) {
+  chain.batches = chain.batches || new Map();
+  if (!chain.batches.has(delegatorId)) chain.batches.set(delegatorId, []);
+  chain.batches.get(delegatorId).push(result);
+}
+
+// 맡긴 일이 모두 돌아왔을 때: (결과를 낸 팀원이 2명 이상이면) 상호 코멘트·반영 → 맡긴 팀원을 다시 부른다
+function afterReturned(chain, delegator, triggerId, waitedFor) {
+  if (chain.stopped) return;
+  const results = chain.batches?.get(delegator.id) || [];
+  chain.batches?.delete(delegator.id);
+  const resume = (note = null) => {
+    if (chain.stopped) return;
+    chain.maxRuns = Math.max(chain.maxRuns || settings.maxAgentRunsPerRequest, chain.runs + 1);
+    // 팀원들이 만든 결과물(디자인 잼·같은 분야 협업 포함)을 최종 보고에 함께 붙인다
+    const extraFiles = [];
+    for (const f of [...(chain.jamFiles || []), ...results.flatMap((r) => r.files || [])]) if (!extraFiles.some((x) => x.path === f.path)) extraFiles.push(f);
+    chain.jamFiles = [];
+    const opts = extraFiles.length ? { extraFiles } : {};
+    if (note) opts.resumeNote = note;
+    schedule(chain, delegator, { reason: 'resume', triggerId, waitedFor, opts });
+  };
+  if (results.length < 2 || !getPrefs().crossComments) return resume();
+  runCrossComments(chain.roomId, { chain, results })
+    .then((r) => resume(r.comments.length ? `팀원들이 서로의 결과에 댓글 ${r.comments.length}개를 남겼고, 파일을 만든 팀원 ${r.applied.length}명이 반영했다(위 대화 참고). 글로만 답한 팀원에게 달린 댓글은 네가 최종 보고에 반영한다. 최종 보고 끝에 반영한 코멘트를 한 줄로 적는다.` : null))
+    .catch((err) => {
+      console.error(`[상호 코멘트 오류] ${err?.stack || err}`);
+      resume();
+    });
 }
 
 async function runJob(job) {
@@ -408,8 +435,8 @@ async function runJob(job) {
       model:
         o.model ||
         projectModelFor(room.id, member.id) ||
-        (delegated ? DELEGATE_MODEL : member.id === LEADER_ID && room.kind === 'group' ? leaderChatModel() : member.model),
-      effort: o.effort,
+        (delegated ? DELEGATE_MODEL : member.id === LEADER_ID ? leaderChatModel() : member.model),
+      effort: o.effort || (member.id === LEADER_ID ? leaderEffort() : undefined),
       tools: o.noTools ? [] : o.tools || toolsFor(member.capabilities),
       maxTurns:
         o.continueTurns ||
@@ -506,6 +533,15 @@ async function runJob(job) {
       room.kind === 'group' && !chain.stopped && !job.opts.noDelegate
         ? findMentions(reply.text, roomMembers).filter((m) => m.id !== member.id && m.id !== job.delegatorId)
         : [];
+    // 토픽 공유의 "할 일 없음"처럼 올릴 필요 없는 답은 채팅에 남기지 않는다 (사용량은 센다)
+    if (job.opts.quietIf && new RegExp(job.opts.quietIf).test(String(reply.text || '').trim())) {
+      job.resultText = reply.text || '';
+      job.resultMessage = null;
+      job.status = 'done';
+      job.finishedAt = new Date().toISOString();
+      emitJob(job);
+      return;
+    }
     let threadId = null;
     if (room.kind === 'group' && chain.threadId) {
       if (chain.inThread || job.opts.internal || job.reason === 'delegated' || targets.length) threadId = chain.threadId;
@@ -539,6 +575,8 @@ async function runJob(job) {
     if (threadId) broadcast('thread', db.threadSummary(room.id, threadId));
     job.resultText = reply.text || '';
     job.resultMessage = msg;
+    // 맡은 일의 결과를 모아 둔다 (원칙 5: 상호 코멘트에 쓴다)
+    if (job.reason === 'delegated' && job.delegatorId) addBatchResult(chain, job.delegatorId, { memberId: member.id, name: member.name, text: reply.text || '', files: msg.files || [] });
     if (room.kind === 'group') applyTaskMarkers(room.id, reply.text);
     if (job.reason === 'final_review') onFinalReviewDone(room.id);
     job.status = 'done';
@@ -551,23 +589,53 @@ async function runJob(job) {
       if (targets.length) {
         const ids = targets.map((t) => t.id);
         chain.waiters.set(member.id, new Set(ids));
-        // 디자이너를 2명 이상 불렀으면 디자인 잼으로 (끝나면 맡긴 팀원에게 결과가 돌아간다)
-        const jamTeam = pickJamDesigners(targets.filter(isDesigner));
-        if (jamTeam) {
-          const jamIds = new Set(jamTeam.map((m) => m.id));
-          const extraDesigners = targets.filter((t) => isDesigner(t) && !jamIds.has(t.id)); // 인원 초과분은 잼에서 빠진다
-          for (const t of extraDesigners) chain.waiters.get(member.id)?.delete(t.id);
-          const brief = briefFrom(room, msg, people, `${member.name}의 지시 (#${msg.id}): ${reply.text}`);
-          runDesignTeam(room.id, { designers: jamTeam, brief, chain, finalInternal: true })
-            .then((r) => releaseWaiters(chain, member.id, [...jamIds], r.message?.id || msg.id, r.files, ids))
-            .catch((err) => {
-              postSystem(room.id, `디자인 잼 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true });
-              releaseWaiters(chain, member.id, [...jamIds], msg.id, [], ids);
-            });
-          targets = targets.filter((t) => !isDesigner(t));
+        chain.batches = chain.batches || new Map();
+        chain.batches.set(member.id, []);
+        // 원칙 2: 부를 때 붙인 등급 (@이름[opus/high])
+        const grades = parseGrades(reply.text, targets);
+        const brief = briefFrom(room, msg, people, `${member.name}의 지시 (#${msg.id}): ${reply.text}`);
+        // 원칙 3: 같은 분야 2명 이상은 함께 일한다 — 디자이너는 디자인 잼, 그 밖의 분야는 같은 분야 협업
+        const groups = new Map();
+        for (const t of targets) {
+          const k = classKey(t);
+          if (!groups.has(k)) groups.set(k, []);
+          groups.get(k).push(t);
+        }
+        for (const [k, group] of groups) {
+          if (group.length < 2) continue;
+          if (k === 'designer') {
+            const jamTeam = pickJamDesigners(group);
+            if (!jamTeam) continue;
+            const jamIds = new Set(jamTeam.map((m) => m.id));
+            for (const t of group) if (!jamIds.has(t.id)) chain.waiters.get(member.id)?.delete(t.id); // 인원 초과분은 빠진다
+            runDesignTeam(room.id, { designers: jamTeam, brief, chain, finalInternal: true })
+              .then((r) => {
+                addBatchResult(chain, member.id, { memberId: jamTeam[0].id, name: `${jamTeam.map((m) => m.name).join('·')} (디자인 잼)`, text: r.text || '', files: r.files || [], team: true });
+                releaseWaiters(chain, member.id, [...jamIds], r.message?.id || msg.id, r.files, ids);
+              })
+              .catch((err) => {
+                postSystem(room.id, `디자인 잼 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true });
+                releaseWaiters(chain, member.id, [...jamIds], msg.id, [], ids);
+              });
+          } else {
+            const teamIds = group.map((m) => m.id);
+            runClassTeam(room.id, { members: group, brief, chain, grades, finalInternal: true })
+              .then((r) => {
+                const lead = group.find((m) => m.id === r.lead) || group[0];
+                addBatchResult(chain, member.id, { memberId: lead.id, name: `${group.map((m) => m.name).join('·')} (같은 분야 협업)`, text: r.text || '', files: r.files || [], team: true });
+                releaseWaiters(chain, member.id, teamIds, r.message?.id || msg.id, r.files, ids);
+              })
+              .catch((err) => {
+                postSystem(room.id, `같은 분야 협업 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true });
+                releaseWaiters(chain, member.id, teamIds, msg.id, [], ids);
+              });
+          }
+          const taken = new Set(group.map((m) => m.id));
+          targets = targets.filter((t) => !taken.has(t.id));
         }
         for (const t of targets) {
-          const child = schedule(chain, t, { reason: 'delegated', triggerId: msg.id, delegatorId: member.id });
+          const g = grades.get(t.id);
+          const child = schedule(chain, t, { reason: 'delegated', triggerId: msg.id, delegatorId: member.id, opts: g ? { model: g.model, ...(g.effort ? { effort: g.effort } : {}) } : {} });
           if (child) child.siblings = ids;
           else chain.waiters.get(member.id)?.delete(t.id);
         }
@@ -659,14 +727,50 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     chain.threadId = threadId || msg.id;
     chain.inThread = Boolean(threadId);
   }
-  // 사용자가 디자이너를 2명 이상 함께 부르면 디자인 잼으로 진행한다.
-  const jamTeam = room.kind === 'group' ? pickJamDesigners(targets.filter(isDesigner)) : null;
-  if (jamTeam) {
-    targets = targets.filter((t) => !isDesigner(t));
+  // 사용자가 같은 분야 팀원을 2명 이상 함께 부르면 함께 일한다 (디자이너는 디자인 잼, 그 밖은 같은 분야 협업)
+  if (room.kind === 'group' && targets.length >= 2) {
+    const groups = new Map();
+    for (const t of targets) {
+      if (!groups.has(classKey(t))) groups.set(classKey(t), []);
+      groups.get(classKey(t)).push(t);
+    }
     const brief = briefFrom(room, msg, people);
-    runDesignTeam(roomId, { designers: jamTeam, brief, chain }).catch((err) =>
-      postSystem(roomId, `디자인 잼 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true }),
-    );
+    for (const [k, group] of groups) {
+      if (group.length < 2) continue;
+      if (k === 'designer') {
+        const jamTeam = pickJamDesigners(group);
+        if (!jamTeam) continue;
+        runDesignTeam(roomId, { designers: jamTeam, brief, chain }).catch((err) =>
+          postSystem(roomId, `디자인 잼 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true }),
+        );
+      } else {
+        runClassTeam(roomId, { members: group, brief, chain, finalInternal: false }).catch((err) =>
+          postSystem(roomId, `같은 분야 협업 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true }),
+        );
+      }
+      const taken = new Set(group.map((m) => m.id));
+      targets = targets.filter((t) => !taken.has(t.id));
+    }
+  }
+  // 원칙 4: 팀장에게 온 새 요청이면 먼저 모든 팀원이 토픽을 보고 판단만 남긴다 → 팀장이 누가 결과물을 낼지 정한다
+  const onlyLeader = targets.length === 1 && targets[0].id === LEADER_ID;
+  if (room.kind === 'group' && onlyLeader && !threadId && !findMentions(text, roomMembers).length && shouldShareTopic(text, attachments)) {
+    chain.maxRuns = (chain.maxRuns || settings.maxAgentRunsPerRequest) + roomMembers.length;
+    runTopicScan(roomId, { msg, chain })
+      .catch((err) => {
+        console.error(`[토픽 공유 오류] ${err?.stack || err}`);
+        return [];
+      })
+      .then((takes) => {
+        if (chain.stopped) return;
+        const block = takesBlock(takes);
+        schedule(chain, targets[0], {
+          reason: 'user',
+          triggerId: msg.id,
+          instruction: `[너에게 온 일]\n위 대화의 마지막 사용자 메시지(#${msg.id})에 답하라.${block ? `\n\n${block}` : ''}`,
+        });
+      });
+    return { message: msg, jobs: [] };
   }
   const created = targets.map((t) => schedule(chain, t, { reason: 'user', triggerId: msg.id })).filter(Boolean);
   return { message: msg, jobs: created.map(publicJob) };

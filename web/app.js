@@ -434,10 +434,16 @@
       ${sub.fiveHour !== null ? `<div>현재 세션 <b>${sub.fiveHour}%</b></div>${bar(sub.fiveHour, 80)}` : '<div>구독 사용률: 첫 작업 후 표시</div>'}
       ${sub.weekly !== null ? `<div>이번 주 <b class="${sub.weekly >= top ? 'warn' : ''}">${sub.weekly}%</b></div>${bar(sub.weekly, top)}` : ''}
       <div>동시 작업 <b>${s.concurrency.running}/${s.concurrency.limit}</b>${s.concurrency.waiting ? ` · 대기 ${s.concurrency.waiting}` : ''} · 오늘 ${s.usage.today.calls}회</div>
+      <details class="pref-group" ${state.prefsOpen ? 'open' : ''}><summary>팀 운영 설정 <span class="pref-sum">팀장 ${esc((s.prefs?.leaderModel || 'opus').replace(/^./, (c) => c.toUpperCase()))}·${{ high: '높음', medium: '보통', low: '낮음' }[s.prefs?.leaderEffort || 'high'] || ''}${s.prefs?.topicShare !== false ? ' · 토픽 공유' : ''}</span></summary>
       <label class="pref"><input type="checkbox" data-pref="autoApprove" ${s.prefs?.autoApprove ? 'checked' : ''}> 명령 실행 자동 승인</label>
       <label class="pref">5시간 사용량
         <select data-pref="pauseAtFiveHour">${[0, 70, 80, 85, 90, 95].map((v) => `<option value="${v}" ${Number(s.prefs?.pauseAtFiveHour) === v ? 'selected' : ''}>${v ? `${v}% 넘으면 멈춤` : '멈추지 않음'}</option>`).join('')}</select></label>
-      <label class="pref" title="디자이너가 2명 이상 불리면 각자 시안 → 서로 비평 → 통합. 사용량이 2~3배 듭니다.">디자인 잼
+      <label class="pref" title="팀장은 팀의 중심입니다. 요청을 설계하고, 누구에게 어떤 등급으로 맡길지 정합니다.">팀장
+        <select data-pref="leaderModel" data-pref-kind="text">${['opus', 'sonnet', ...((s.models || []).some((m) => m.key === 'fable') ? ['fable'] : [])].map((v) => `<option value="${v}" ${(s.prefs?.leaderModel || 'opus') === v ? 'selected' : ''}>${v[0].toUpperCase()}${v.slice(1)}</option>`).join('')}</select>
+        <select data-pref="leaderEffort" data-pref-kind="text">${[['high', '높음'], ['medium', '보통'], ['low', '낮음']].map(([v, t]) => `<option value="${v}" ${(s.prefs?.leaderEffort || 'high') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="pref" title="새 요청을 모든 팀원이 보고 한 줄 판단을 남깁니다(가벼운 모델). 실제 작업은 팀장이 정합니다."><input type="checkbox" data-pref="topicShare" ${s.prefs?.topicShare !== false ? 'checked' : ''}> 토픽 공유 (팀원 한 줄 판단)</label>
+      <label class="pref" title="결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 결과물에 반영합니다."><input type="checkbox" data-pref="crossComments" ${s.prefs?.crossComments !== false ? 'checked' : ''}> 팀원 상호 코멘트</label>
+      <label class="pref" title="디자이너가 2명 이상 불리면 함께 작업합니다. 사용량이 늘어납니다.">디자인 잼
         <select data-pref="designJamSize">${[[0, '끄기'], [2, '최대 2명'], [3, '최대 3명']].map(([v, t]) => `<option value="${v}" ${Number(s.prefs?.designJamSize ?? 3) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       ${Number(s.prefs?.designJamSize ?? 3) >= 2 ? `
       <label class="pref" title="함께 만들기: 하나의 시안을 디자이너들이 구역을 나눠 돌아가며 고칩니다. 각자 시안: 각자 만들고 비평 후 통합합니다.">디자인 방식
@@ -445,7 +451,9 @@
       ${(s.prefs?.designJamMode || 'relay') === 'relay' ? `
       <label class="pref" title="고칠 점이 없으면 일찍 끝납니다">라운드
         <select data-pref="designRelayRounds">${[1, 2, 3].map((v) => `<option value="${v}" ${Number(s.prefs?.designRelayRounds ?? 2) === v ? 'selected' : ''}>${v}회</option>`).join('')}</select></label>
-      <label class="pref" title="방향 스펙이 나오면 5분 동안 직접 고를 수 있습니다. 끄면 팀장이 고릅니다."><input type="checkbox" data-pref="designRelayOwnerGate" ${s.prefs?.designRelayOwnerGate ? 'checked' : ''}> 디자인 방향 직접 고르기</label>` : ''}` : ''}`;
+      <label class="pref" title="방향 스펙이 나오면 5분 동안 직접 고를 수 있습니다. 끄면 팀장이 고릅니다."><input type="checkbox" data-pref="designRelayOwnerGate" ${s.prefs?.designRelayOwnerGate ? 'checked' : ''}> 디자인 방향 직접 고르기</label>` : ''}` : ''}
+      </details>`;
+    $('usage').querySelector('.pref-group')?.addEventListener('toggle', (e) => { state.prefsOpen = e.target.open; });
     checkUsageAlerts(sub, s.alerts || {});
   }
 
@@ -1318,6 +1326,7 @@
         await post('/api/prefs', { [key]: value });
         if (key === 'autoApprove') toast(value ? '명령 실행을 자동 승인합니다. 위험한 명령은 계속 막습니다.' : '명령 실행 전에 승인을 받습니다.');
         if (key.startsWith('design')) toast('다음 디자인 잼부터 적용됩니다.');
+        if (['leaderModel', 'leaderEffort', 'topicShare', 'crossComments'].includes(key)) toast('다음 요청부터 적용됩니다.');
       } catch (err) { toast(err.message); }
       return;
     }
