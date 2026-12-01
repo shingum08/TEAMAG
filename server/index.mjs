@@ -3,6 +3,7 @@
 // - 단체방·1:1방, 대화 저장, @멘션 협업, 방별 프로젝트 폴더
 // - 웹 검색·웹 페이지 읽기, 파일 첨부, 결과물 미리보기, 명령 실행 승인
 // - 실시간 화면 갱신(SSE), 사용량 표시
+import './log.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +27,32 @@ projects.configureProjects({ plan: settings.plan, models: settings.models || {},
 projects.recoverProjects();
 ensureFolders();
 db.ensureDefaultRooms(loadPersonas());
+joinNewBuiltinMembers();
+
+// 업데이트로 새 기본 팀원이 생기면 '전체 팀' 방에 한 번만 넣는다 (사용자가 뺀 팀원은 다시 넣지 않는다)
+function joinNewBuiltinMembers() {
+  const file = path.join(PATHS.data, 'known_members.json');
+  const builtins = loadPersonas().filter((m) => !m.custom).map((m) => m.id);
+  let known = null;
+  try {
+    known = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    known = null;
+  }
+  // 이 기능이 생기기 전 설치본: 이번 업데이트에서 새로 생긴 디자이너들만 새 팀원으로 본다
+  if (!Array.isArray(known)) known = builtins.filter((id) => !['designer_graphic', 'designer_minimal'].includes(id));
+  const fresh = builtins.filter((id) => !known.includes(id));
+  if (fresh.length) {
+    const team = db.getRoom('team-all');
+    if (team) db.setRoomMembers('team-all', [...team.memberIds, ...fresh.filter((id) => !team.memberIds.includes(id))]);
+    console.log(`[팀원] 새 기본 팀원을 전체 팀에 추가: ${fresh.join(', ')}`);
+  }
+  try {
+    fs.writeFileSync(file, JSON.stringify([...new Set([...known, ...builtins])], null, 2), 'utf8');
+  } catch {
+    /* 기록 실패는 무시 */
+  }
+}
 
 const port = Number(process.env.TEAM_AG_PORT || settings.port || 3939);
 const appUrl = `http://localhost:${port}`;

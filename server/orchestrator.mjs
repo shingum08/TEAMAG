@@ -17,6 +17,7 @@ import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_D
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
 import path from 'node:path';
+import fs from 'node:fs';
 
 let settings = { maxAgentRunsPerRequest: 10, contextChars: 16000, contextMessages: 30 };
 export function configure(chat = {}) {
@@ -41,6 +42,11 @@ const leaderChatModel = () => settings.leaderModel || 'sonnet';
 const SHOT_SCRIPT = path.join(PATHS.root, 'tools', 'screenshot.mjs');
 const LIBRARY_DIR = path.join(PATHS.root, 'library');
 const isShotCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n]*tools[\\/]screenshot\.mjs"?\s+[^;&|`$><]+$/i.test(String(cmd || ''));
+
+// 디자이너로 보는 팀원: 화면 캡처 능력이 있거나 디자이너를 바탕으로 만든 팀원
+export const isDesigner = (m) => Boolean(m && (m.capabilities?.includes('shot') || m.base === 'designer'));
+// 디자인 잼 최대 인원 (설정에서 0·1이면 끈다)
+const jamSize = () => Math.max(0, Math.min(3, Number(getPrefs().designJamSize ?? 3)));
 
 // ---------- 사용량 상한 ----------
 export function fiveHourPercent() {
@@ -144,7 +150,7 @@ function transcriptFor(room, member, lastSeenId, hasSession) {
   return lines.join('\n');
 }
 
-function roomNote(room, member, roomMembers) {
+function roomNote(room, member, roomMembers, opts = {}) {
   const caps = member.capabilities;
   const can = ['첨부 파일과 방 폴더의 파일 읽기'];
   if (caps.includes('web')) can.push('웹 검색, 웹 페이지 읽기');
@@ -165,9 +171,8 @@ function roomNote(room, member, roomMembers) {
     ...(caps.includes('shot')
       ? [
           `- 화면 캡처: Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 열어 본다. PC는 1440 3000, 모바일은 390 2400 정도.`,
-          `- 디자인 참고 라이브러리 (${path.join(LIBRARY_DIR, 'design')}): 스타일_DNA.md(방향·팔레트·글꼴 불러오기), 인터랙션_레시피.md(커서 스포트라이트·스크롤 등장 등 코드), AI티_피하기.md(평범한 AI 디자인 피하기·쓸 수 있는 템플릿)`,
-          '',
-          designSeedNote(),
+          `- 디자인 참고 라이브러리 (${path.join(LIBRARY_DIR, 'design')}): 스타일_DNA.md(방향·팔레트·글꼴 불러오기), 트렌드_레퍼런스.md(입체감·색 조합·계절 팔레트·포맷 규격·흰색 미니멀), 인터랙션_레시피.md(커서 스포트라이트·스크롤 등장 등 코드), AI티_피하기.md(평범한 AI 디자인 피하기·쓸 수 있는 템플릿)`,
+          ...(opts.jam === 'critique' || opts.jam === 'merge' ? [] : ['', designSeedNote(opts.jam ? 'jam' : 'solo')]),
         ]
       : []),
     '- PPT·Word·Excel 원본 파일 생성은 아직 연결되지 않았다. HTML(시안·슬라이드), Markdown(문서), CSV(표), SVG(그림), 코드 파일로 만든다. 디자인 시안은 브라우저에서 바로 열리는 HTML 한 파일로 만든다.',
@@ -193,6 +198,13 @@ function roomNote(room, member, roomMembers) {
         '- 팀원 의견이 돌아오면 서로 다른 의견을 조율해 사용자에게 보일 최종 보고 하나로 정리한다. 팀원 답을 그대로 나열하지 않는다. 사용자가 정해야 할 것이 있으면 질문 하나로 끝낸다.',
         '- 긴 문서나 여러 파트의 결과물이 필요한 일이면 사용자에게 방 위쪽의 "킥오프"로 프로젝트를 시작하자고 제안한다 (회의 → 섹션 작성 → 상호 피드백 → 보고서 1개).',
       );
+      const designers = roomMembers.filter(isDesigner);
+      if (designers.length >= 2 && jamSize() >= 2) {
+        lines.push(
+          `- 이 방의 디자이너: ${designers.map((m) => `${m.name}(${m.perspective || m.role})`).join(', ')}. 디자인 시안이 결과의 핵심이고 방향이 아직 열려 있으면(새 화면·랜딩·PPT·카드뉴스·브랜딩 등) 디자이너 2~${Math.min(jamSize(), designers.length)}명을 함께 @멘션하라. 그러면 "디자인 잼"이 진행된다: 각자 다른 방향의 시안 1개 → 서로의 캡처를 보고 비평 → 대표 디자이너가 좋은 점을 모아 최종_ 시안으로 통합. 결과는 자동으로 너에게 돌아온다.`,
+          '- 작은 수정, 이미 방향이 정해진 작업, 리뷰만 필요한 일은 디자이너 1명만 부른다 (디자인 잼은 사용량이 2~3배 든다).',
+        );
+      }
     } else {
       lines.push(
         '- 팀장이나 다른 팀원이 의견을 물으면 네 전문 분야 관점에서 꼭 필요한 내용만 15줄 이내로 답한다.',
@@ -329,9 +341,34 @@ function finishDelegation(job) {
     const delegator = people[job.delegatorId];
     const room = db.getRoom(chain.roomId);
     if (delegator && room && room.memberIds.includes(delegator.id)) {
-      schedule(chain, delegator, { reason: 'resume', triggerId: job.resultMessageId, waitedFor: job.siblings || [job.memberId] });
+      const extraFiles = chain.jamFiles || []; // 먼저 끝난 디자인 잼의 결과물도 함께 보고에 붙인다
+      chain.jamFiles = [];
+      schedule(chain, delegator, {
+        reason: 'resume',
+        triggerId: job.resultMessageId,
+        waitedFor: job.siblings || [job.memberId],
+        opts: extraFiles.length ? { extraFiles } : {},
+      });
     }
   }
+}
+
+// 디자인 잼처럼 여러 팀원이 한꺼번에 끝낸 일을 맡긴 팀원의 대기 목록에서 지우고, 모두 끝났으면 맡긴 팀원을 다시 부른다.
+function releaseWaiters(chain, delegatorId, ids, resultMessageId, files = [], allIds = ids) {
+  if (chain.stopped) return;
+  const waiting = chain.waiters.get(delegatorId);
+  if (!waiting) return;
+  for (const id of ids) waiting.delete(id);
+  chain.jamFiles = [...(chain.jamFiles || []), ...files];
+  if (waiting.size > 0) return;
+  chain.waiters.delete(delegatorId);
+  const delegator = membersById()[delegatorId];
+  const room = db.getRoom(chain.roomId);
+  if (!delegator || !room || !room.memberIds.includes(delegator.id)) return;
+  chain.maxRuns = Math.max(chain.maxRuns || settings.maxAgentRunsPerRequest, chain.runs + 1);
+  const extraFiles = chain.jamFiles;
+  chain.jamFiles = [];
+  schedule(chain, delegator, { reason: 'resume', triggerId: resultMessageId, waitedFor: allIds, opts: extraFiles.length ? { extraFiles } : {} });
 }
 
 async function runJob(job) {
@@ -364,7 +401,7 @@ async function runJob(job) {
       : `[방 "${room.name}"의 새 대화]\n${transcript || '(새 메시지 없음)'}\n\n${instructionFor(job, people)}`;
     const delegated = job.reason === 'delegated' && room.kind === 'group';
     const reply = await ask({
-      systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers) }),
+      systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers, job.opts) }),
       message: prompt,
       model:
         o.model ||
@@ -445,7 +482,8 @@ async function runJob(job) {
 
     // 결과 파일: 직접 쓴 파일 + (명령 실행 권한이 있으면) 그동안 새로 생긴 파일
     const files = new Map();
-    for (const rel of written) {
+    // 직접 쓴 파일 + 이 작업이 만들기로 정해진 파일(디자인 잼 시안·캡처처럼 명령으로 생기는 것 포함)
+    for (const rel of [...written, ...(job.opts.expectFiles || [])]) {
       const info = fileInfo(base, rel);
       if (info) files.set(info.path, info);
     }
@@ -462,7 +500,7 @@ async function runJob(job) {
     chain.calls = (chain.calls || 0) + 1;
     chain.tokens = (chain.tokens || 0) + tokens + (reply.usage.cacheCreationTokens || 0);
     // 이 답에서 다른 팀원을 부르는지 먼저 본다 (부르는 답은 스레드로, 최종 답은 채널로)
-    const targets =
+    let targets =
       room.kind === 'group' && !chain.stopped && !job.opts.noDelegate
         ? findMentions(reply.text, roomMembers).filter((m) => m.id !== member.id && m.id !== job.delegatorId)
         : [];
@@ -511,6 +549,21 @@ async function runJob(job) {
       if (targets.length) {
         const ids = targets.map((t) => t.id);
         chain.waiters.set(member.id, new Set(ids));
+        // 디자이너를 2명 이상 불렀으면 디자인 잼으로 (끝나면 맡긴 팀원에게 결과가 돌아간다)
+        const jamTeam = pickJamDesigners(targets.filter(isDesigner));
+        if (jamTeam) {
+          const jamIds = new Set(jamTeam.map((m) => m.id));
+          const extraDesigners = targets.filter((t) => isDesigner(t) && !jamIds.has(t.id)); // 인원 초과분은 잼에서 빠진다
+          for (const t of extraDesigners) chain.waiters.get(member.id)?.delete(t.id);
+          const brief = briefFrom(room, msg, people, `${member.name}의 지시 (#${msg.id}): ${reply.text}`);
+          runDesignJam(room.id, { designers: jamTeam, brief, chain, finalInternal: true })
+            .then((r) => releaseWaiters(chain, member.id, [...jamIds], r.message?.id || msg.id, r.files, ids))
+            .catch((err) => {
+              postSystem(room.id, `디자인 잼 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true });
+              releaseWaiters(chain, member.id, [...jamIds], msg.id, [], ids);
+            });
+          targets = targets.filter((t) => !isDesigner(t));
+        }
         for (const t of targets) {
           const child = schedule(chain, t, { reason: 'delegated', triggerId: msg.id, delegatorId: member.id });
           if (child) child.siblings = ids;
@@ -527,6 +580,7 @@ async function runJob(job) {
     emitJob(job);
     if (job.reason === 'final_review') onFinalReviewFailed(room.id);
     if (!stopped) {
+      console.error(`[작업 오류] ${room.id} ${member.id} (${job.reason}): ${job.error}`);
       postSystem(room.id, `${member.name}: 작업 중 문제가 생겼습니다. ${friendly(job.error)}`, { memberId: member.id, error: true });
     }
   } finally {
@@ -544,6 +598,19 @@ function friendly(msg) {
   if (/log ?in|auth|credential|401|unauthorized|oauth/i.test(msg)) return `Claude 로그인이 필요해 보입니다. PowerShell에서 claude 를 실행해 로그인하세요. (${msg})`;
   if (/rate.?limit|429|usage limit/i.test(msg)) return `사용량 한도에 닿았을 수 있습니다. 초기화 후 다시 시도하세요. (${msg})`;
   return msg;
+}
+
+// 디자인 잼 브리프: 요청 원문 + (팀장이 맡겼으면) 팀장의 지시 + 첨부 경로
+function briefFrom(room, msg, people, extra = null) {
+  const root = msg.threadId ? db.getMessage(msg.threadId) : null;
+  const parts = [];
+  const userMsgs = [root, msg].filter((m) => m && m.authorKind === 'user');
+  for (const m of userMsgs) {
+    parts.push(`사용자 요청 (#${m.id}): ${m.text}`);
+    if (m.attachments?.length) parts.push(`  첨부: ${m.attachments.map((a) => a.path).join(', ')}`);
+  }
+  if (extra) parts.push(extra);
+  return parts.join('\n').slice(0, 6000);
 }
 
 // ---------- 바깥에서 부르는 함수 ----------
@@ -590,6 +657,15 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     chain.threadId = threadId || msg.id;
     chain.inThread = Boolean(threadId);
   }
+  // 사용자가 디자이너를 2명 이상 함께 부르면 디자인 잼으로 진행한다.
+  const jamTeam = room.kind === 'group' ? pickJamDesigners(targets.filter(isDesigner)) : null;
+  if (jamTeam) {
+    targets = targets.filter((t) => !isDesigner(t));
+    const brief = briefFrom(room, msg, people);
+    runDesignJam(roomId, { designers: jamTeam, brief, chain }).catch((err) =>
+      postSystem(roomId, `디자인 잼 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true }),
+    );
+  }
   const created = targets.map((t) => schedule(chain, t, { reason: 'user', triggerId: msg.id })).filter(Boolean);
   return { message: msg, jobs: created.map(publicJob) };
 }
@@ -603,13 +679,160 @@ export function runTask(roomId, memberId, instruction, opts = {}) {
   if (!room || !member) return Promise.resolve({ ok: false, status: 'error', text: '' });
   const { chain: given, ...jobOpts } = opts;
   const chain = given || newChain(roomId);
-  chain.maxRuns = Math.max(chain.maxRuns || 0, chain.runs + 1);
+  chain.maxRuns = Math.max(chain.maxRuns || settings.maxAgentRunsPerRequest, chain.runs + 1);
   return new Promise((resolve) => {
     const triggerId = db.latestMessageId(roomId);
     const job = schedule(chain, member, { reason: jobOpts.phase || 'task', triggerId, instruction, opts: { noDelegate: true, ...jobOpts } });
     if (!job) return resolve({ ok: false, status: 'cancelled', text: '' });
     job.done = (j) => resolve({ ok: j.status === 'done', status: j.status, text: j.resultText || '', message: j.resultMessage || null });
   });
+}
+
+// ---------- 디자인 잼: 디자이너 여러 명이 함께 시안을 만든다 ----------
+// 1) 각자 다른 방향의 시안 1개 (동시에, 서로 다른 무작위 시드) → 2) 서로의 캡처를 보고 짧게 비평 (가볍게)
+// → 3) 대표 디자이너가 가장 강한 시안을 뼈대로 좋은 점을 모아 최종_ 시안 1개로 통합. 다른 시안은 대안으로 남는다.
+function stampNow() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
+}
+const jamStamps = new Set(); // 진행 중이거나 끝난 잼의 파일 이름 표시 (같은 분에 두 번 돌 때 겹침 방지)
+const safeName = (s) => String(s || '').replace(/[\\/:*?"<>|\s·]+/g, '').slice(0, 20) || 'designer';
+
+// designers 중 몇 명을 고르고 대표를 정한다. 기본 디자이너가 있으면 대표, 없으면 처음 불린 사람.
+export function pickJamDesigners(designers, leadId = null) {
+  const size = jamSize();
+  if (size < 2) return null;
+  const uniq = [...new Map(designers.filter(isDesigner).map((m) => [m.id, m])).values()];
+  if (uniq.length < 2) return null;
+  const lead = uniq.find((m) => m.id === leadId) || uniq.find((m) => m.id === 'designer') || uniq[0];
+  const rest = uniq.filter((m) => m.id !== lead.id).slice(0, size - 1);
+  return [lead, ...rest];
+}
+
+function jamThreadNote(roomId, threadId, text) {
+  const msg = db.addMessage({ roomId, authorKind: 'system', text, threadId, meta: threadId ? { internal: true, jam: true } : { jam: true } });
+  broadcast('message', msg);
+  if (threadId) broadcast('thread', db.threadSummary(roomId, threadId));
+}
+
+// brief: 무엇을 디자인할지 (사용자 요청·팀장 지시·과제 설명). finalInternal: 통합 결과를 스레드에 둘지 (팀장이 이어서 보고할 때)
+export async function runDesignJam(roomId, { designers, brief, chain, finalInternal = false, finalPhase = null }) {
+  const room = db.getRoom(roomId);
+  if (!room || !designers?.length) return { ok: false, text: '', files: [] };
+  const base = ensureRoomDir(room);
+  // 같은 분에 잼이 또 돌면 파일이 겹치지 않게 번호를 붙인다
+  let stamp = stampNow();
+  for (let i = 2; fs.existsSync(path.join(base, OUTPUTS_DIR, `최종_디자인_${stamp}.html`)) || jamStamps.has(`${roomId}:${stamp}`); i += 1) stamp = `${stampNow()}_${i}`;
+  jamStamps.add(`${roomId}:${stamp}`);
+  const before = { calls: chain.calls || 0, tokens: chain.tokens || 0 };
+  const [lead] = designers;
+  const exists = (rel) => fs.existsSync(path.join(base, rel));
+  jamThreadNote(
+    roomId,
+    chain.threadId,
+    `디자인 잼 시작: ${designers.map((m) => m.name).join(', ')} — 각자 다른 방향의 시안 1개 → 서로 비평 → 최종 통합은 ${lead.name} 담당입니다.`,
+  );
+  const common = { internal: true, noTranscript: true, fresh: true, noSession: true, chain };
+
+  // 1) 각자 시안
+  const plans = designers.map((m) => ({
+    m,
+    html: `${OUTPUTS_DIR}/대안_${safeName(m.name)}_${stamp}.html`,
+    shot: `${WORK_DIR}/jam/${stamp}_${m.id}_PC.png`,
+  }));
+  const directionText = (x) =>
+    [
+      '[디자인 잼 1단계 — 너의 시안 1개]',
+      `함께하는 디자이너: ${designers.map((m) => `${m.name}${m.id === x.m.id ? '(나)' : ''} — ${m.perspective || m.role}`).join(' / ')}`,
+      '모두 같은 브리프로 동시에 작업한다. 너는 네 관점과 무작위 디자인 시드를 따라, 다른 사람과 확실히 다른 방향(레이아웃 원형·색·글꼴 분위기)으로 간다.',
+      '',
+      '[브리프]',
+      brief,
+      '',
+      '[할 일 — 이번에는 시안 1개만. 주 시안+대안 3개를 만들지 않는다]',
+      `1. 필요하면 브리프에 나온 기존 화면·첨부만 빠르게 본다 (캡처는 최대 1장).`,
+      `2. 시안 HTML 1개를 ${x.html} 에 만든다. 웹이면 첫 화면 + 핵심 섹션 2~3개, PPT·카드뉴스면 대표 장면 3~4장. 맨 위 주석에 방향 이름·팔레트(HEX)·글꼴·참고한 트렌드를 적는다.`,
+      `3. node "${SHOT_SCRIPT}" "${x.html}" ${x.shot} 1440 2400 로 캡처해 Read로 보고, 깨진 곳만 고친다 (다시 캡처는 1번까지).`,
+      '4. 답변 5줄 이내: 방향 이름, 핵심 의도, 다른 시안과 다른 점, 스스로 아쉬운 점 1개.',
+    ].join('\n');
+  const made = await Promise.all(
+    plans.map((x) =>
+      runTask(roomId, x.m.id, directionText(x), { ...common, phase: 'jam', jam: 'direction', effort: 'medium', maxTurns: 25, expectFiles: [x.html] }),
+    ),
+  );
+  if (chain.stopped) return { ok: false, text: '', files: [] };
+  const ok = plans.map((x, i) => ({ ...x, reply: made[i].text || '' })).filter((x) => exists(x.html));
+  if (!ok.length) return { ok: false, text: '디자인 잼에서 시안이 만들어지지 않았습니다.', files: [] };
+  const look = (x) => (exists(x.shot) ? x.shot : x.html);
+
+  // 2) 서로 비평 (가볍게: Sonnet, 낮은 노력, 읽기 도구만)
+  let critiques = [];
+  if (ok.length >= 2) {
+    const crit = await Promise.all(
+      ok.map((me) => {
+        const others = ok.filter((o) => o.m.id !== me.m.id);
+        const text = [
+          '[디자인 잼 2단계 — 서로의 시안 비평]',
+          '브리프:',
+          brief.length > 1500 ? `${brief.slice(0, 1500)}…` : brief,
+          '',
+          '아래 시안들의 캡처(PNG, 없으면 HTML)를 Read로 직접 열어 보고 비평한다. 네 시안은 평가하지 않는다.',
+          ...others.map((o) => `- ${o.m.name}: ${look(o)} (설명: ${o.reply.replace(/\s+/g, ' ').slice(0, 300)})`),
+          '',
+          '시안마다: 점수 5개(첫인상·위계 / 가독성·대비 / 브리프 적합 / 개성(AI 티가 안 나는가) / 완성도, 각 1~5), 가져갈 점 1개, 고칠 점 1개.',
+          '마지막 줄: "[추천] 이름 — 이유 한 줄" (최종 뼈대로 쓸 시안. 네 시안이 더 낫다고 생각하면 네 이름을 써도 된다).',
+          '전체 15줄 이내. 칭찬만 하지 말고 구체적으로.',
+        ].join('\n');
+        return runTask(roomId, me.m.id, text, { ...common, phase: 'jam', jam: 'critique', model: 'sonnet', effort: 'low', tools: ['Read'], maxTurns: 8 });
+      }),
+    );
+    if (chain.stopped) return { ok: false, text: '', files: [] };
+    critiques = ok.map((me, i) => ({ name: me.m.name, text: crit[i].text || '' })).filter((c) => c.text.trim());
+  }
+
+  // 3) 대표 디자이너가 통합
+  const finalHtml = `${OUTPUTS_DIR}/최종_디자인_${stamp}.html`;
+  const finalShot = `${WORK_DIR}/jam/${stamp}_최종_PC.png`;
+  const mergeLead = ok.find((x) => x.m.id === lead.id)?.m || lead;
+  const mergeText = [
+    '[디자인 잼 3단계 — 최종 시안으로 통합]',
+    '브리프:',
+    brief,
+    '',
+    '만들어진 시안:',
+    ...ok.map((x) => `- ${x.m.name}: ${x.html} / 캡처 ${look(x)}\n  설명: ${x.reply.replace(/\s+/g, ' ').slice(0, 400)}`),
+    '',
+    critiques.length ? '서로의 비평:' : '(비평 없음)',
+    ...critiques.map((c) => `--- ${c.name}\n${c.text.slice(0, 1500)}`),
+    '',
+    '[할 일]',
+    '1. 점수와 [추천]을 보고 가장 강한 시안 하나를 뼈대로 고른다 (내 시안이 아니어도 된다). 다수결이 아니라 브리프 적합과 완성도로 판단한다.',
+    '2. 다른 시안에서 확실히 좋은 점 1~2개만 옮긴다. 이것저것 섞어 평균값 디자인을 만들지 않는다. 비평에서 나온 고칠 점은 반영한다.',
+    `3. ${finalHtml} 1개로 완성한다 (웹이면 전체 페이지, PPT·카드뉴스면 전 장면). 다른 시안 파일은 고치지 말고 대안으로 둔다.`,
+    `4. PC 1440과 모바일 390으로 캡처해 직접 보고 고친다. 마지막 PC 캡처를 ${finalShot} 로 저장한다.`,
+    '5. 답변 8줄 이내: 무엇을 뼈대로 골랐고 왜, 다른 시안에서 무엇을 가져왔는지, 반영한 비평, 대안 파일 이름.',
+  ].join('\n');
+  const altFiles = ok.map((x) => fileInfo(base, x.html)).filter(Boolean);
+  const merged = await runTask(roomId, mergeLead.id, mergeText, {
+    ...common,
+    internal: finalInternal,
+    phase: finalPhase || (finalInternal ? 'jam' : undefined),
+    jam: 'merge',
+    effort: 'high',
+    maxTurns: 30,
+    expectFiles: [finalHtml],
+    extraFiles: altFiles,
+  });
+  const files = [fileInfo(base, finalHtml), ...altFiles].filter(Boolean);
+  return {
+    ok: merged.ok,
+    text: merged.text,
+    message: merged.message,
+    files,
+    finalHtml: exists(finalHtml) ? finalHtml : null,
+    usage: { calls: (chain.calls || 0) - before.calls, tokens: (chain.tokens || 0) - before.tokens },
+  };
 }
 
 export function newTaskChain(roomId, threadId = null) {

@@ -15,7 +15,7 @@ import { ask } from './claude.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { broadcast } from './events.mjs';
 import { ensureRoomDir, insideDir, fileInfo, OUTPUTS_DIR } from './workspace.mjs';
-import { startLeaderTask, runTask, newTaskChain, findMentions, usageBlocked, fiveHourPercent, WORK_DIR } from './orchestrator.mjs';
+import { startLeaderTask, runTask, newTaskChain, findMentions, usageBlocked, fiveHourPercent, WORK_DIR, runDesignJam, pickJamDesigners, isDesigner } from './orchestrator.mjs';
 import { reportHtml } from './markdown.mjs';
 
 const LEADER_ID = 'leader';
@@ -277,7 +277,7 @@ ${models.map((m) => `- ${m.key}: ${m.desc}, 사용량 ${m.usage}`).join('\n')}${
 2. tasks: 작업 보드. 결과는 최종 보고서 1개로 합쳐지므로, 작업은 대부분 그 보고서의 "섹션"이다.
    - 작업 2~6개. 각 작업은 담당 1명(owner, 팀원 id), 섹션 제목(title), 담을 내용(deliverable), 완료 기준(done), 선행 작업(dependsOn).
    - kind: 보고서 섹션이면 "section", 디자인 시안(HTML)·코드처럼 별도 파일이 꼭 필요하면 "file".
-   - 꼭 필요한 팀원만 쓴다. 같은 팀원에게 작업을 둘 이상 주지 말고 하나로 합친다. "취합" 작업은 넣지 않는다 (자동으로 한다).
+   - 꼭 필요한 팀원만 쓴다. 같은 팀원에게 작업을 둘 이상 주지 말고 하나로 합친다. "취합" 작업은 넣지 않는다 (자동으로 한다).${jamHint(members)}
 3. models: 팀장(leader)과 작업을 맡은 팀원 각각의 업무 난이도(1~5)와 중요도(1~5)를 판단해 모델을 고른다. 사용량이 한정돼 있으니 아껴 쓴다.
    - 기본은 sonnet. 문서 작성·조사·정리는 sonnet으로 충분하다.
    - opus는 팀장(회의 정리·최종 요약)과, 난이도 5이거나 결과 품질을 결정적으로 좌우하는 팀원 1명까지만.${hasFable ? '\n   - fable은 난이도 5이면서 중요도 5이고 opus로도 부족할 때만.' : ''}
@@ -529,8 +529,9 @@ function track(roomId, results) {
   if (!list.length) return;
   const p = db.getProject(roomId);
   if (!p) return;
-  const calls = (p.usage?.calls || 0) + list.filter((r) => r.message).length;
-  const tokens = (p.usage?.tokens || 0) + list.reduce((a, r) => a + (r.message?.meta?.tokens || 0), 0);
+  // 디자인 잼처럼 여러 번 부른 결과는 r.usage에 합계가 있다
+  const calls = (p.usage?.calls || 0) + list.reduce((a, r) => a + (r.usage ? r.usage.calls : r.message ? 1 : 0), 0);
+  const tokens = (p.usage?.tokens || 0) + list.reduce((a, r) => a + (r.usage ? r.usage.tokens : r.message?.meta?.tokens || 0), 0);
   db.updateProject(roomId, { usage: { ...(p.usage || {}), calls, tokens } });
 }
 
@@ -733,6 +734,37 @@ ${t.kind === 'file' ? `- 별도 결과물 파일(디자인 시안·코드 등)�
 - 끝나면 ${canWrite ? '답변은 3줄 이내 요약과' : '답변 마지막에'} [완료: ${t.id}] 를 쓴다.`;
 }
 
+// 방에 디자이너가 여럿이면 계획 단계에서 디자인 잼을 알려 준다
+function jamHint(members) {
+  const ds = members.filter(isDesigner);
+  if (ds.length < 2 || !pickJamDesigners(ds)) return '';
+  return `\n   - 이 방에는 디자이너가 ${ds.length}명 있다 (${ds.map((m) => m.name).join(', ')}). 디자인 과제는 대표 디자이너 1명에게 하나로 준다. 같은 차례에 다른 일이 없는 디자이너는 자동으로 "디자인 잼"(각자 시안 → 서로 비평 → 대표가 통합)에 참여한다. 같은 디자인을 디자이너별 과제로 쪼개지 않는다. 디자인이 결과의 핵심이 아니면 디자이너 과제를 만들지 않는다.`;
+}
+
+// 디자인 잼용 브리프: 과제 설명만 주고, 섹션 글은 잼이 끝난 뒤 서버가 정리한다.
+function jamBrief(p, t) {
+  const deps = (t.dependsOn || [])
+    .map((d) => (p.tasks || []).find((x) => x.id === d))
+    .filter(Boolean)
+    .map((d) => `- ${d.id} ${d.title}: ${sectionPath(d)}`);
+  return `${contextBlock(p)}
+${deps.length ? `\n[먼저 끝난 섹션 (Read로 참고)]\n${deps.join('\n')}\n` : ''}
+[디자인 과제: ${t.id} ${t.title}]
+- 담을 내용: ${t.deliverable || '-'}
+- 완료 기준: ${t.done || '-'}
+- 웹 조사는 꼭 필요한 만큼만(검색 3회 이내).`;
+}
+
+// 이 과제를 디자인 잼으로 할지: 담당이 디자이너이고, 이번 차례에 다른 일이 없는 디자이너가 방에 더 있을 때
+function jamTeamFor(roomId, t, wave, all) {
+  const owner = all[t.owner];
+  if (!isDesigner(owner)) return null;
+  const room = db.getRoom(roomId);
+  const busy = new Set(wave.filter((w) => w.id !== t.id).map((w) => w.owner));
+  const free = (room?.memberIds || []).map((id) => all[id]).filter((m) => isDesigner(m) && m.id !== owner.id && !busy.has(m.id));
+  return free.length ? pickJamDesigners([owner, ...free], owner.id) : null;
+}
+
 async function stageWork(roomId, ctl) {
   const all = people();
   const chain = newTaskChain(roomId, db.getProject(roomId)?.threadId || null);
@@ -753,9 +785,22 @@ async function stageWork(roomId, ctl) {
     const ids = new Set(wave.map((t) => t.id));
     db.updateProject(roomId, { tasks: p.tasks.map((t) => (ids.has(t.id) ? { ...t, status: 'doing' } : t)) });
     emit(roomId);
+    const jamUsed = new Set();
     const results = await Promise.all(
       wave.map((t) => {
         const member = all[t.owner];
+        // 디자이너가 여럿이면 디자인 잼: 각자 시안 → 서로 비평 → 담당 디자이너가 통합
+        const team = jamTeamFor(roomId, t, wave, all)?.filter((m) => m.id === t.owner || !jamUsed.has(m.id));
+        if (team && team.length >= 2) {
+          team.forEach((m) => jamUsed.add(m.id));
+          return runDesignJam(roomId, { designers: team, brief: jamBrief(p, t), chain, finalInternal: true, finalPhase: 'work' }).then((r) => {
+            if (r.ok) {
+              const list = r.files.map((f) => `- ${f.path}`).join('\n');
+              writeRoomFile(roomId, sectionPath(t), `## ${t.title}\n\n${r.text.replace(/\[완료[^\]]*\]/g, '').trim()}\n\n**결과물 파일**\n${list}\n`);
+            }
+            return { ok: r.ok, status: r.ok ? 'done' : 'error', text: r.text || '', message: r.message || null, usage: r.usage };
+          });
+        }
         const design = member?.capabilities.includes('shot') || t.kind === 'file';
         return runTask(roomId, t.owner, workInstruction(p, t, member), {
           internal: true,

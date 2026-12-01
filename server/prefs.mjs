@@ -7,6 +7,7 @@ const FILE = path.join(PATHS.data, 'prefs.json');
 const DEFAULTS = {
   autoApprove: true, // 명령 실행·폴더 밖 접근을 묻지 않고 실행 (치명적인 명령은 항상 막음)
   pauseAtFiveHour: 85, // 5시간 사용량이 이 %를 넘으면 새 작업을 멈추고 묻는다 (0 = 끄기)
+  designJamSize: 3, // 디자인 잼에 함께하는 디자이너 최대 인원 (0·1 = 끄기, 최대 3)
 };
 let cache = null;
 
@@ -27,6 +28,10 @@ export function setPrefs(patch = {}) {
   if (patch.pauseAtFiveHour !== undefined) {
     const n = Math.round(Number(patch.pauseAtFiveHour));
     if (Number.isFinite(n) && n >= 0 && n <= 100) next.pauseAtFiveHour = n;
+  }
+  if (patch.designJamSize !== undefined) {
+    const n = Math.round(Number(patch.designJamSize));
+    if (Number.isFinite(n) && n >= 0 && n <= 3) next.designJamSize = n;
   }
   ensureFolders();
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');

@@ -436,7 +436,9 @@
       <div>동시 작업 <b>${s.concurrency.running}/${s.concurrency.limit}</b>${s.concurrency.waiting ? ` · 대기 ${s.concurrency.waiting}` : ''} · 오늘 ${s.usage.today.calls}회</div>
       <label class="pref"><input type="checkbox" data-pref="autoApprove" ${s.prefs?.autoApprove ? 'checked' : ''}> 명령 실행 자동 승인</label>
       <label class="pref">5시간 사용량
-        <select data-pref="pauseAtFiveHour">${[0, 70, 80, 85, 90, 95].map((v) => `<option value="${v}" ${Number(s.prefs?.pauseAtFiveHour) === v ? 'selected' : ''}>${v ? `${v}% 넘으면 멈춤` : '멈추지 않음'}</option>`).join('')}</select></label>`;
+        <select data-pref="pauseAtFiveHour">${[0, 70, 80, 85, 90, 95].map((v) => `<option value="${v}" ${Number(s.prefs?.pauseAtFiveHour) === v ? 'selected' : ''}>${v ? `${v}% 넘으면 멈춤` : '멈추지 않음'}</option>`).join('')}</select></label>
+      <label class="pref" title="디자이너가 2명 이상 불리면 각자 시안 → 서로 비평 → 통합. 사용량이 2~3배 듭니다.">디자인 잼
+        <select data-pref="designJamSize">${[[0, '끄기'], [2, '최대 2명'], [3, '최대 3명']].map(([v, t]) => `<option value="${v}" ${Number(s.prefs?.designJamSize ?? 3) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
     checkUsageAlerts(sub, s.alerts || {});
   }
 

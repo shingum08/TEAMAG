@@ -82,7 +82,7 @@ export function newDesignSeed() {
   return seed;
 }
 
-export function designSeedNote() {
+export function designSeedNote(mode = 'solo') {
   const s = newDesignSeed();
   return [
     '[이번 작업의 무작위 디자인 시드 — 평균값 디자인을 피하기 위한 출발점]',
@@ -92,6 +92,8 @@ export function designSeedNote() {
     `- 강조색 계열: ${s.accent}`,
     `- 인터랙션: ${s.interactions.join(', ')} (인터랙션_레시피.md)`,
     `- 질감·디테일: ${s.texture}`,
-    '시안 3개 중 "차별화 방향"은 이 시드를 그대로 따른다. 나머지 두 방향도 레이아웃 원형이 서로 달라야 한다. 브리프와 정면으로 어긋나는 항목만 바꾸고, 바꾼 이유를 적는다.',
+    mode === 'jam'
+      ? '이번은 디자인 잼이다: 너는 시안 1개만 만든다. 네 관점과 이 시드를 섞어, 다른 디자이너와 겹치지 않는 방향으로 간다. 브리프와 정면으로 어긋나는 항목만 바꾸고, 바꾼 이유를 적는다.'
+      : '시안 3개 중 "차별화 방향"은 이 시드를 그대로 따른다. 나머지 두 방향도 레이아웃 원형이 서로 달라야 한다. 브리프와 정면으로 어긋나는 항목만 바꾸고, 바꾼 이유를 적는다.',
   ].join('\n');
 }
