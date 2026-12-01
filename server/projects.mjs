@@ -15,7 +15,7 @@ import { ask } from './claude.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { broadcast } from './events.mjs';
 import { ensureRoomDir, insideDir, fileInfo, OUTPUTS_DIR } from './workspace.mjs';
-import { startLeaderTask, runTask, newTaskChain, findMentions, usageBlocked, fiveHourPercent, WORK_DIR, runDesignJam, pickJamDesigners, isDesigner } from './orchestrator.mjs';
+import { startLeaderTask, runTask, newTaskChain, findMentions, usageBlocked, fiveHourPercent, WORK_DIR, runDesignTeam, pickJamDesigners, isDesigner } from './orchestrator.mjs';
 import { reportHtml } from './markdown.mjs';
 
 const LEADER_ID = 'leader';
@@ -793,7 +793,7 @@ async function stageWork(roomId, ctl) {
         const team = jamTeamFor(roomId, t, wave, all)?.filter((m) => m.id === t.owner || !jamUsed.has(m.id));
         if (team && team.length >= 2) {
           team.forEach((m) => jamUsed.add(m.id));
-          return runDesignJam(roomId, { designers: team, brief: jamBrief(p, t), chain, finalInternal: true, finalPhase: 'work' }).then((r) => {
+          return runDesignTeam(roomId, { designers: team, brief: jamBrief(p, t), chain, finalInternal: true, finalPhase: 'work' }).then((r) => {
             if (r.ok) {
               const list = r.files.map((f) => `- ${f.path}`).join('\n');
               writeRoomFile(roomId, sectionPath(t), `## ${t.title}\n\n${r.text.replace(/\[완료[^\]]*\]/g, '').trim()}\n\n**결과물 파일**\n${list}\n`);
