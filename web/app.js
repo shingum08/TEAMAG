@@ -438,7 +438,14 @@
       <label class="pref">5시간 사용량
         <select data-pref="pauseAtFiveHour">${[0, 70, 80, 85, 90, 95].map((v) => `<option value="${v}" ${Number(s.prefs?.pauseAtFiveHour) === v ? 'selected' : ''}>${v ? `${v}% 넘으면 멈춤` : '멈추지 않음'}</option>`).join('')}</select></label>
       <label class="pref" title="디자이너가 2명 이상 불리면 각자 시안 → 서로 비평 → 통합. 사용량이 2~3배 듭니다.">디자인 잼
-        <select data-pref="designJamSize">${[[0, '끄기'], [2, '최대 2명'], [3, '최대 3명']].map(([v, t]) => `<option value="${v}" ${Number(s.prefs?.designJamSize ?? 3) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
+        <select data-pref="designJamSize">${[[0, '끄기'], [2, '최대 2명'], [3, '최대 3명']].map(([v, t]) => `<option value="${v}" ${Number(s.prefs?.designJamSize ?? 3) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      ${Number(s.prefs?.designJamSize ?? 3) >= 2 ? `
+      <label class="pref" title="함께 만들기: 하나의 시안을 디자이너들이 구역을 나눠 돌아가며 고칩니다. 각자 시안: 각자 만들고 비평 후 통합합니다.">디자인 방식
+        <select data-pref="designJamMode" data-pref-kind="text">${[['relay', '함께 만들기'], ['bakeoff', '각자 시안']].map(([v, t]) => `<option value="${v}" ${(s.prefs?.designJamMode || 'relay') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      ${(s.prefs?.designJamMode || 'relay') === 'relay' ? `
+      <label class="pref" title="고칠 점이 없으면 일찍 끝납니다">라운드
+        <select data-pref="designRelayRounds">${[1, 2, 3].map((v) => `<option value="${v}" ${Number(s.prefs?.designRelayRounds ?? 2) === v ? 'selected' : ''}>${v}회</option>`).join('')}</select></label>
+      <label class="pref" title="방향 스펙이 나오면 5분 동안 직접 고를 수 있습니다. 끄면 팀장이 고릅니다."><input type="checkbox" data-pref="designRelayOwnerGate" ${s.prefs?.designRelayOwnerGate ? 'checked' : ''}> 디자인 방향 직접 고르기</label>` : ''}` : ''}`;
     checkUsageAlerts(sub, s.alerts || {});
   }
 
@@ -604,6 +611,43 @@
     </a>`;
   }
 
+  // ---- 디자인 함께 만들기: 방향 카드, 라운드 기록 ----
+  function specOptionHtml(o, attrs = '') {
+    return `<span class="gate-axis">${esc(o.axis)} · ${esc(o.member)}</span>
+      <span class="gate-name">${o.id}. ${esc(o.name)}</span>
+      <span class="gate-swatches">${(o.palette || []).map((c) => `<i style="background:${esc(c)}" title="${esc(c)}"></i>`).join('')}</span>
+      ${o.concept ? `<span class="gate-concept">${esc(o.concept)}</span>` : ''}
+      ${o.risk ? `<span class="gate-risk">위험: ${esc(o.risk)}</span>` : ''}${attrs}`;
+  }
+  function designChooseHtml(m) {
+    const d = m.meta.designChoose;
+    const waiting = d.status === 'waiting';
+    const head = waiting
+      ? '디자인 방향을 골라 주세요 <span class="gate-sub">5분 안에 고르지 않으면 팀장이 고른 방향으로 진행합니다</span>'
+      : d.status === 'chosen' ? `${d.chosen}번 방향으로 진행합니다` : d.status === 'cancelled' ? '디자인 작업이 중단되었습니다' : '시간이 지나 팀장이 고른 방향으로 진행합니다';
+    return `<div class="gate-card ${waiting ? '' : 'done'}" data-gate="${esc(d.stamp)}">
+      <div class="gate-head">${head}</div>
+      <div class="gate-grid">${d.options.map((o) => `<button type="button" class="gate-opt ${d.chosen === o.id ? 'chosen' : ''}" ${waiting ? `data-choose="${o.id}"` : 'disabled'}>${specOptionHtml(o)}</button>`).join('')}</div>
+      ${waiting ? '<input class="gate-note" maxlength="300" placeholder="덧붙일 말 (선택) 예: 2번 골격 + 1번의 CTA">' : ''}
+    </div>`;
+  }
+  function jamRoundHtml(m) {
+    const r = m.meta.jamRound;
+    const who = state.byId[r.writer];
+    if (r.kind === 'specs') {
+      return `<div class="jam-round specs"><div class="jr-head">방향 스펙 ${r.options.length}개 <a href="${fileUrl(m.roomId, r.file)}" target="_blank" rel="noopener">카드로 보기</a></div>
+        <div class="gate-grid">${r.options.map((o) => `<div class="gate-opt static">${specOptionHtml(o)}</div>`).join('')}</div></div>`;
+    }
+    const thumb = r.shot ? `<button type="button" class="jr-shot" data-preview="${esc(r.shot)}" data-preview-room="${esc(m.roomId)}"><img src="${fileUrl(m.roomId, r.shot)}" alt="라운드 캡처" loading="lazy"></button>` : '';
+    const label = r.kind === 'skeleton' ? '골격' : `라운드 ${r.round}`;
+    const badges = r.kind === 'round' && !r.early ? `<span class="jr-badge ok">반영 ${r.applied}</span><span class="jr-badge">보류 ${r.held}</span><span class="jr-badge">고칠 점 ${r.mustFix}</span>` : r.early ? '<span class="jr-badge ok">고칠 점 없음 · 일찍 마침</span>' : '';
+    return `<div class="jam-round">${thumb}<div class="jr-body">
+      <div class="jr-head">${who ? avatarHtml(who) : ''}<b>${esc(label)}</b>${who ? ` · ${esc(who.name)} 편집` : ''}</div>
+      <div class="jr-badges">${badges}</div>
+      ${(r.mustFixLines || []).length ? `<ul class="jr-fix">${r.mustFixLines.map((l) => `<li>${esc(l.replace(/^\s*[-*]\s*/, ''))}</li>`).join('')}</ul>` : ''}
+    </div></div>`;
+  }
+
   // 팀장 정리 답의 내부 구분 표시를 읽기 좋게
   const cleanText = (t) => String(t || '').replace(/<<<요약>>>/g, '**보고서 요약**').replace(/<<<보고>>>/g, '**최종 보고**');
   function messageHtml(m, prev) {
@@ -614,6 +658,8 @@
       dayLine = `<div class="day">${esc(dayText(m.createdAt))}</div>`;
     }
     if (m.authorKind === 'system') {
+      if (m.meta?.designChoose) return `${dayLine}${designChooseHtml(m)}`;
+      if (m.meta?.jamRound) return `${dayLine}${jamRoundHtml(m)}`;
       return `${dayLine}<div class="system ${m.meta?.error ? 'error' : ''}">${inline(m.text)}</div>`;
     }
     const files = [...(m.attachments || []), ...(m.files || [])];
@@ -1267,10 +1313,11 @@
     const pref = e.target.closest?.('[data-pref]');
     if (pref) {
       const key = pref.dataset.pref;
-      const value = pref.type === 'checkbox' ? pref.checked : Number(pref.value);
+      const value = pref.type === 'checkbox' ? pref.checked : pref.dataset.prefKind === 'text' ? pref.value : Number(pref.value);
       try {
         await post('/api/prefs', { [key]: value });
         if (key === 'autoApprove') toast(value ? '명령 실행을 자동 승인합니다. 위험한 명령은 계속 막습니다.' : '명령 실행 전에 승인을 받습니다.');
+        if (key.startsWith('design')) toast('다음 디자인 잼부터 적용됩니다.');
       } catch (err) { toast(err.message); }
       return;
     }
@@ -1540,6 +1587,19 @@
     if (appr) {
       appr.disabled = true;
       try { await post(`/api/approvals/${appr.dataset.approve}`, { allow: appr.dataset.allow === '1' }); } catch (err) { toast(err.message); }
+      return;
+    }
+    const choose = t.closest('[data-choose]');
+    if (choose) {
+      const card = choose.closest('[data-gate]');
+      card.querySelectorAll('[data-choose]').forEach((b) => { b.disabled = true; });
+      try {
+        await post('/api/design/choose', { stamp: card.dataset.gate, choice: Number(choose.dataset.choose), note: card.querySelector('.gate-note')?.value || '' });
+        choose.classList.add('chosen');
+      } catch (err) {
+        toast(err.message);
+        card.querySelectorAll('[data-choose]').forEach((b) => { b.disabled = false; });
+      }
       return;
     }
     if (t.closest('[data-kickoff]')) return openKickoffModal();
