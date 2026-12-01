@@ -17,6 +17,7 @@ import * as db from './db.mjs';
 import * as orch from './orchestrator.mjs';
 import * as projects from './projects.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
+import { chooseDesign, cancelDesignChoices } from './designRelay.mjs';
 import { addClient, broadcast } from './events.mjs';
 import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
 
@@ -314,7 +315,8 @@ async function route(req, res) {
       }
       if (action === 'stop') {
         const cancelled = projects.cancelGeneration(room.id);
-        return sendJson(res, 200, { stopped: orch.stopRoom(room.id) + (cancelled ? 1 : 0) });
+        const gates = cancelDesignChoices(room.id);
+        return sendJson(res, 200, { stopped: orch.stopRoom(room.id) + (cancelled ? 1 : 0) + gates });
       }
       if (action === 'project') {
         const body = await readJson(req);
@@ -389,6 +391,13 @@ async function route(req, res) {
       const prefs = setPrefs(await readJson(req));
       broadcast('status', statusPayload());
       return sendJson(res, 200, { prefs });
+    }
+
+    // 디자인 함께 만들기: 사용자가 방향을 고른다 (기다리는 중인 잼에만)
+    if (pathname === '/api/design/choose') {
+      const body = await readJson(req);
+      const ok = chooseDesign(String(body.stamp || ''), Number(body.choice), String(body.note || ''));
+      return sendJson(res, ok ? 200 : 409, ok ? { ok: true } : { error: '이미 정해졌거나 시간이 지난 선택입니다.' });
     }
 
     const feedbackMatch = pathname.match(/^\/api\/messages\/(\d+)\/feedback$/);

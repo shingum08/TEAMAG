@@ -68,6 +68,21 @@ if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'thr
   db.exec('ALTER TABLE messages ADD COLUMN thread_id INTEGER');
 }
 db.exec('CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages (room_id, thread_id)');
+// 디자인 함께 만들기 기록: 라운드별 작성자·고칠 점·반영 수·사용량, 고른 방향 (개선 판단의 근거)
+db.exec(`
+  CREATE TABLE IF NOT EXISTS design_rounds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL, stamp TEXT NOT NULL, round INTEGER NOT NULL,
+    writer TEXT, must_fix INTEGER DEFAULT 0, resolved INTEGER DEFAULT 0,
+    calls INTEGER DEFAULT 0, tokens INTEGER DEFAULT 0,
+    shot TEXT, note TEXT, created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_design_rounds_stamp ON design_rounds(stamp);
+  CREATE TABLE IF NOT EXISTS design_choice (
+    stamp TEXT PRIMARY KEY, room_id TEXT, chosen TEXT, rejected TEXT,
+    note TEXT, final_html TEXT, created_at TEXT NOT NULL
+  );
+`);
 
 const now = () => new Date().toISOString();
 const parse = (s) => {
@@ -336,4 +351,28 @@ export function updateProject(roomId, { status, title, ...patch } = {}) {
     roomId,
   );
   return getProject(roomId);
+}
+
+// ---- 디자인 함께 만들기 기록 ----
+export function addDesignRound(r) {
+  db.prepare(
+    'INSERT INTO design_rounds (room_id, stamp, round, writer, must_fix, resolved, calls, tokens, shot, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(r.room_id, r.stamp, r.round, r.writer || null, r.must_fix || 0, r.resolved || 0, r.calls || 0, r.tokens || 0, r.shot || null, r.note || null, now());
+}
+export function listDesignRounds(stamp) {
+  return db.prepare('SELECT * FROM design_rounds WHERE stamp = ? ORDER BY round, id').all(stamp);
+}
+export function addDesignChoice(r) {
+  db.prepare(
+    `INSERT INTO design_choice (stamp, room_id, chosen, rejected, note, final_html, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(stamp) DO UPDATE SET chosen = excluded.chosen, rejected = excluded.rejected, note = excluded.note,
+       final_html = COALESCE(excluded.final_html, design_choice.final_html)`,
+  ).run(r.stamp, r.room_id || null, r.chosen || null, r.rejected || null, r.note || null, r.final_html || null, now());
+}
+export function setDesignFinal(stamp, finalHtml) {
+  db.prepare('UPDATE design_choice SET final_html = ? WHERE stamp = ?').run(finalHtml, stamp);
+}
+// 방향(축)별로 선택된 횟수 — 나중에 library/design/wins 후보를 고르는 근거
+export function designChoiceStats() {
+  return db.prepare('SELECT chosen, COUNT(*) AS n FROM design_choice GROUP BY chosen ORDER BY n DESC').all();
 }

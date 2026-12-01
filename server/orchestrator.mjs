@@ -11,6 +11,7 @@ import { summarizeUsage } from './usage.mjs';
 import { getPrefs } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
 import { designSeedNote } from './designSeed.mjs';
+import { runDesignRelay } from './designRelay.mjs';
 import { loadPersonas, buildSystemPrompt } from './personas.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -39,7 +40,7 @@ const CONTINUE_MAX_TURNS = 15; // 단계 한도에 닿았을 때 한 번 더 주
 // 단체방 일반 대화에서 팀장은 요청을 나누고 정리만 하므로 Sonnet으로 충분하다 (프로젝트에서는 승인된 모델)
 const leaderChatModel = () => settings.leaderModel || 'sonnet';
 // 디자이너가 쓰는 도구와 참고 자료
-const SHOT_SCRIPT = path.join(PATHS.root, 'tools', 'screenshot.mjs');
+export const SHOT_SCRIPT = path.join(PATHS.root, 'tools', 'screenshot.mjs');
 const LIBRARY_DIR = path.join(PATHS.root, 'library');
 const isShotCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n]*tools[\\/]screenshot\.mjs"?\s+[^;&|`$><]+$/i.test(String(cmd || ''));
 
@@ -172,7 +173,8 @@ function roomNote(room, member, roomMembers, opts = {}) {
       ? [
           `- 화면 캡처: Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 열어 본다. PC는 1440 3000, 모바일은 390 2400 정도.`,
           `- 디자인 참고 라이브러리 (${path.join(LIBRARY_DIR, 'design')}): 스타일_DNA.md(방향·팔레트·글꼴 불러오기), 트렌드_레퍼런스.md(입체감·색 조합·계절 팔레트·포맷 규격·흰색 미니멀), 인터랙션_레시피.md(커서 스포트라이트·스크롤 등장 등 코드), AI티_피하기.md(평범한 AI 디자인 피하기·쓸 수 있는 템플릿)`,
-          ...(opts.jam === 'critique' || opts.jam === 'merge' ? [] : ['', designSeedNote(opts.jam ? 'jam' : 'solo')]),
+          // 무작위 시드는 혼자 작업할 때와 각자 시안 단계에만 (함께 만들기는 발산 지시 안에 슬롯별로 넣는다)
+          ...(!opts.jam || opts.jam === 'direction' ? ['', designSeedNote(opts.jam ? 'jam' : 'solo')] : []),
         ]
       : []),
     '- PPT·Word·Excel 원본 파일 생성은 아직 연결되지 않았다. HTML(시안·슬라이드), Markdown(문서), CSV(표), SVG(그림), 코드 파일로 만든다. 디자인 시안은 브라우저에서 바로 열리는 HTML 한 파일로 만든다.',
@@ -201,7 +203,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
       const designers = roomMembers.filter(isDesigner);
       if (designers.length >= 2 && jamSize() >= 2) {
         lines.push(
-          `- 이 방의 디자이너: ${designers.map((m) => `${m.name}(${m.perspective || m.role})`).join(', ')}. 디자인 시안이 결과의 핵심이고 방향이 아직 열려 있으면(새 화면·랜딩·PPT·카드뉴스·브랜딩 등) 디자이너 2~${Math.min(jamSize(), designers.length)}명을 함께 @멘션하라. 그러면 "디자인 잼"이 진행된다: 각자 다른 방향의 시안 1개 → 서로의 캡처를 보고 비평 → 대표 디자이너가 좋은 점을 모아 최종_ 시안으로 통합. 결과는 자동으로 너에게 돌아온다.`,
+          `- 이 방의 디자이너: ${designers.map((m) => `${m.name}(${m.perspective || m.role})`).join(', ')}. 디자인 시안이 결과의 핵심이고 방향이 아직 열려 있으면(새 화면·랜딩·PPT·카드뉴스·브랜딩 등) 디자이너 2~${Math.min(jamSize(), designers.length)}명을 함께 @멘션하라. 그러면 "디자인 잼"이 진행된다: ${getPrefs().designJamMode === 'bakeoff' ? '각자 다른 방향의 시안 1개 → 서로의 캡처를 보고 비평 → 대표 디자이너가 좋은 점을 모아 최종_ 시안으로 통합' : '브리프 정렬 → 방향 스펙 비교 → 하나의 시안을 디자이너들이 구역을 나눠 라운드마다 돌아가며 고침'}. 결과는 자동으로 너에게 돌아온다. 디자이너에게 줄 지시에는 대상·목적·꼭 들어갈 내용·참고 파일을 구체적으로 쓴다.`,
           '- 작은 수정, 이미 방향이 정해진 작업, 리뷰만 필요한 일은 디자이너 1명만 부른다 (디자인 잼은 사용량이 2~3배 든다).',
         );
       }
@@ -556,7 +558,7 @@ async function runJob(job) {
           const extraDesigners = targets.filter((t) => isDesigner(t) && !jamIds.has(t.id)); // 인원 초과분은 잼에서 빠진다
           for (const t of extraDesigners) chain.waiters.get(member.id)?.delete(t.id);
           const brief = briefFrom(room, msg, people, `${member.name}의 지시 (#${msg.id}): ${reply.text}`);
-          runDesignJam(room.id, { designers: jamTeam, brief, chain, finalInternal: true })
+          runDesignTeam(room.id, { designers: jamTeam, brief, chain, finalInternal: true })
             .then((r) => releaseWaiters(chain, member.id, [...jamIds], r.message?.id || msg.id, r.files, ids))
             .catch((err) => {
               postSystem(room.id, `디자인 잼 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true });
@@ -662,7 +664,7 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
   if (jamTeam) {
     targets = targets.filter((t) => !isDesigner(t));
     const brief = briefFrom(room, msg, people);
-    runDesignJam(roomId, { designers: jamTeam, brief, chain }).catch((err) =>
+    runDesignTeam(roomId, { designers: jamTeam, brief, chain }).catch((err) =>
       postSystem(roomId, `디자인 잼 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true }),
     );
   }
@@ -696,6 +698,17 @@ function stampNow() {
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
 }
+// 같은 분에 잼이 또 돌면 파일이 겹치지 않게 번호를 붙인다
+export function reserveJamStamp(roomId, base) {
+  let stamp = stampNow();
+  const taken = (st) =>
+    jamStamps.has(`${roomId}:${st}`) ||
+    fs.existsSync(path.join(base, OUTPUTS_DIR, `최종_디자인_${st}.html`)) ||
+    fs.existsSync(path.join(base, WORK_DIR, 'jam', st));
+  for (let i = 2; taken(stamp); i += 1) stamp = `${stampNow()}_${i}`;
+  jamStamps.add(`${roomId}:${stamp}`);
+  return stamp;
+}
 const jamStamps = new Set(); // 진행 중이거나 끝난 잼의 파일 이름 표시 (같은 분에 두 번 돌 때 겹침 방지)
 const safeName = (s) => String(s || '').replace(/[\\/:*?"<>|\s·]+/g, '').slice(0, 20) || 'designer';
 
@@ -710,7 +723,7 @@ export function pickJamDesigners(designers, leadId = null) {
   return [lead, ...rest];
 }
 
-function jamThreadNote(roomId, threadId, text) {
+export function jamThreadNote(roomId, threadId, text) {
   const msg = db.addMessage({ roomId, authorKind: 'system', text, threadId, meta: threadId ? { internal: true, jam: true } : { jam: true } });
   broadcast('message', msg);
   if (threadId) broadcast('thread', db.threadSummary(roomId, threadId));
@@ -721,10 +734,7 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
   const room = db.getRoom(roomId);
   if (!room || !designers?.length) return { ok: false, text: '', files: [] };
   const base = ensureRoomDir(room);
-  // 같은 분에 잼이 또 돌면 파일이 겹치지 않게 번호를 붙인다
-  let stamp = stampNow();
-  for (let i = 2; fs.existsSync(path.join(base, OUTPUTS_DIR, `최종_디자인_${stamp}.html`)) || jamStamps.has(`${roomId}:${stamp}`); i += 1) stamp = `${stampNow()}_${i}`;
-  jamStamps.add(`${roomId}:${stamp}`);
+  const stamp = reserveJamStamp(roomId, base);
   const before = { calls: chain.calls || 0, tokens: chain.tokens || 0 };
   const [lead] = designers;
   const exists = (rel) => fs.existsSync(path.join(base, rel));
@@ -833,6 +843,24 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
     finalHtml: exists(finalHtml) ? finalHtml : null,
     usage: { calls: (chain.calls || 0) - before.calls, tokens: (chain.tokens || 0) - before.tokens },
   };
+}
+
+// 디자인 잼 방식 고르기: 함께 만들기(relay)가 실패하면 각자 시안(bake-off)으로 자동 전환한다.
+export async function runDesignTeam(roomId, opts) {
+  const mode = getPrefs().designJamMode === 'bakeoff' ? 'bakeoff' : 'relay';
+  if (mode === 'bakeoff') {
+    console.log(`[디자인 잼] ${roomId} 각자 시안 방식`);
+    return runDesignJam(roomId, opts);
+  }
+  try {
+    console.log(`[디자인 잼] ${roomId} 함께 만들기 방식`);
+    return await runDesignRelay(roomId, opts);
+  } catch (err) {
+    if (opts.chain?.stopped) return { ok: false, text: '', files: [] };
+    console.error(`RELAY 실패 → bake-off로 폴백: ${err?.stack || err}`);
+    jamThreadNote(roomId, opts.chain?.threadId || null, '함께 만들기 방식에서 문제가 생겨 기존 방식(각자 시안 → 비평 → 통합)으로 다시 진행합니다.');
+    return runDesignJam(roomId, opts);
+  }
 }
 
 export function newTaskChain(roomId, threadId = null) {

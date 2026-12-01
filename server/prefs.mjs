@@ -8,6 +8,10 @@ const DEFAULTS = {
   autoApprove: true, // 명령 실행·폴더 밖 접근을 묻지 않고 실행 (치명적인 명령은 항상 막음)
   pauseAtFiveHour: 85, // 5시간 사용량이 이 %를 넘으면 새 작업을 멈추고 묻는다 (0 = 끄기)
   designJamSize: 3, // 디자인 잼에 함께하는 디자이너 최대 인원 (0·1 = 끄기, 최대 3)
+  designJamMode: 'relay', // 'relay' = 하나의 시안을 함께 고쳐 가기, 'bakeoff' = 각자 시안 → 비평 → 통합
+  designRelayRounds: 2, // 함께 만들기 라운드 수 1~3 (고칠 것이 없으면 일찍 끝난다)
+  designRelayAdvisers: 2, // 라운드마다 코멘트하는 조언자 수 1~2
+  designRelayOwnerGate: false, // 방향 스펙이 나오면 사용자에게 고르게 할지 (끄면 팀장이 고른다)
 };
 let cache = null;
 
@@ -33,6 +37,13 @@ export function setPrefs(patch = {}) {
     const n = Math.round(Number(patch.designJamSize));
     if (Number.isFinite(n) && n >= 0 && n <= 3) next.designJamSize = n;
   }
+  if (['relay', 'bakeoff'].includes(patch.designJamMode)) next.designJamMode = patch.designJamMode;
+  for (const [key, lo, hi] of [['designRelayRounds', 1, 3], ['designRelayAdvisers', 1, 2]]) {
+    if (patch[key] === undefined) continue;
+    const n = Math.round(Number(patch[key]));
+    if (Number.isFinite(n) && n >= lo && n <= hi) next[key] = n;
+  }
+  if (typeof patch.designRelayOwnerGate === 'boolean') next.designRelayOwnerGate = patch.designRelayOwnerGate;
   ensureFolders();
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
   cache = next;
