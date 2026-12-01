@@ -6,7 +6,7 @@
 // - runTask: 프로젝트 진행(projects.mjs)이 모델·도구·분량을 정해 팀원 한 명에게 일을 시킬 때 쓴다.
 import { randomUUID } from 'node:crypto';
 import * as db from './db.mjs';
-import { ask, toolsFor, getLastRateLimit } from './claude.mjs';
+import { ask, toolsFor, getLastRateLimit, CANVA_MCP } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { getPrefs } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
@@ -46,6 +46,10 @@ const leaderEffort = () => getPrefs().leaderEffort || 'high';
 // 디자이너가 쓰는 도구와 참고 자료
 export const SHOT_SCRIPT = path.join(PATHS.root, 'tools', 'screenshot.mjs');
 const LIBRARY_DIR = path.join(PATHS.root, 'library');
+// Canva 내보내기 파일 내려받기: node tools/fetch.mjs <canva 주소> <저장 경로> (스크립트가 canva.com 주소만 받는다)
+export const FETCH_SCRIPT = path.join(PATHS.root, 'tools', 'fetch.mjs');
+const isFetchCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n$`]*tools[\\/]fetch\.mjs"?\s+"?https:\/\/[^\s"$`\\]+"?\s+"?[^;&|`$><\n]+$/i.test(String(cmd || ''));
+const canvaOn = (member) => member.capabilities.includes('canva') && getPrefs().canva !== false;
 const isShotCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n]*tools[\\/]screenshot\.mjs"?\s+[^;&|`$><]+$/i.test(String(cmd || ''));
 
 // 디자이너로 보는 팀원: 화면 캡처 능력이 있거나 디자이너를 바탕으로 만든 팀원
@@ -177,6 +181,19 @@ function roomNote(room, member, roomMembers, opts = {}) {
       ? [
           `- 화면 캡처: Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 열어 본다. PC는 1440 3000, 모바일은 390 2400 정도.`,
           `- 디자인 참고 라이브러리 (${path.join(LIBRARY_DIR, 'design')}): 스타일_DNA.md(방향·팔레트·글꼴 불러오기), 표현_레시피.md(메탈릭·네온·3D 글자, 컨셉 소품, 5~7색 팔레트, 포스터 구성 — 먼저 읽을 것), 트렌드_레퍼런스.md(입체감·계절 팔레트·포맷 규격), 인터랙션_레시피.md(커서 스포트라이트·스크롤 등장 등 코드), AI티_피하기.md(평범한 AI 디자인 피하기·쓸 수 있는 템플릿)`,
+          ...(canvaOn(member) && !opts.jam
+            ? [
+                '',
+                '[Canva — 포스터·카드뉴스·배너·썸네일·초대장·상세페이지·PPT 표지처럼 "그래픽 한 장"이 결과물이면 Canva로 만든다]',
+                '- 이유: Canva에는 사람이 만든 3D 오브젝트·메탈릭 타이포·장식 소재가 있어 CSS로 흉내 낸 것보다 디테일이 훨씬 높다. 사용자가 원하는 수준(템플릿 마켓 수준)이 이것이다.',
+                '- 순서: ① Canva 도구로 디자인을 생성한다. 요청 글에는 컨셉 장면, 주인공 소재(예: 크롬 트리·리본·눈꽃), 글자 효과(크롬·금박·필기체 등), 5~7색 팔레트, 실제 한국어 문구, 크기(예: 1080x1350)를 구체적으로 쓴다 (library/design/표현_레시피.md 참고).',
+                '  ② 후보가 여러 개면 컨셉·디테일·문구 정확도로 가장 좋은 것을 골라 실제 디자인으로 만든다. 필요하면 문구를 Canva 편집 도구로 고친다.',
+                `  ③ PNG(인쇄물이면 PDF도)로 내보내고, 받은 주소를 node "${FETCH_SCRIPT}" "<주소>" ${OUTPUTS_DIR}/최종_이름.png 로 방 폴더에 저장한다. 저장한 PNG를 Read로 열어 직접 확인한다.`,
+                '  ④ 답변에 저장한 파일 이름과 Canva 편집 링크를 적는다 (사용자가 Canva에서 바로 고칠 수 있다).',
+                '- 웹 페이지는 HTML로 만들되, 히어로 그래픽 같은 큰 이미지는 Canva로 만들어 내려받아 HTML에 넣을 수 있다.',
+                '- Canva 도구가 보이지 않거나 로그인 오류가 나면 HTML로 만들고, 답변 끝에 "Canva 연결이 필요합니다 (9_Canva_연결.bat)"라고 적는다.',
+              ]
+            : []),
           // 무작위 시드는 혼자 작업할 때와 각자 시안 단계에만 (함께 만들기는 발산 지시 안에 슬롯별로 넣는다)
           ...(!opts.jam || opts.jam === 'direction' ? ['', designSeedNote(opts.jam ? 'jam' : 'solo')] : []),
         ]
@@ -206,6 +223,9 @@ function roomNote(room, member, roomMembers, opts = {}) {
         gradeGuide(),
         '- 같은 분야 팀원을 2명 이상 부르면 자동으로 협업한다: 방향·뼈대를 글로 논의 → 가장 좋은 방향 1명이 진행 → 나머지는 보조·평가·피드백·개선. 방향이 열려 있고 품질이 중요할 때만 여럿을 부른다.',
         '- 결과를 낸 팀원이 2명 이상이면 서로의 결과에 @멘션 댓글을 주고받고 반영한 뒤 너에게 돌아온다.',
+        ...(getPrefs().canva !== false && roomMembers.some((m) => m.capabilities.includes('canva'))
+          ? ['- 포스터·카드뉴스·배너·썸네일·초대장·상세페이지처럼 그래픽 한 장이 결과물이면 Canva를 쓸 수 있는 디자이너 1명에게 맡긴다 (Canva 소재로 만들어 품질이 높고 사용량도 적다). 디자인 잼(여러 명)은 웹 화면처럼 HTML로 만드는 일에 쓴다.']
+          : []),
         '- 팀원 의견이 돌아오면 서로 다른 의견을 조율해 사용자에게 보일 최종 보고 하나로 정리한다. 팀원 답을 그대로 나열하지 않는다. 사용자가 정해야 할 것이 있으면 질문 하나로 끝낸다.',
         '- 긴 문서나 여러 파트의 결과물이 필요한 일이면 사용자에게 방 위쪽의 "킥오프"로 프로젝트를 시작하자고 제안한다 (회의 → 섹션 작성 → 상호 피드백 → 보고서 1개).',
       );
@@ -247,11 +267,15 @@ function makeCanUseTool(member, job, base) {
     if (toolName === 'WebSearch' || toolName === 'WebFetch') return allow(input);
     const target = input?.file_path ?? input?.notebook_path ?? input?.path;
     if (['Read', 'Glob', 'Grep'].includes(toolName) && (insideDir(base, target) || insideDir(LIBRARY_DIR, target))) return allow(input);
-    // 화면 캡처 능력만 있는 팀원(디자이너)은 캡처 스크립트만 실행할 수 있다.
+    // Canva 도구 (Canva 능력이 있는 팀원만)
+    if (String(toolName).startsWith('mcp__canva__')) {
+      return canvaOn(member) ? allow(input) : { behavior: 'deny', message: 'Canva를 쓸 수 없는 팀원입니다.' };
+    }
+    // 화면 캡처·Canva 능력만 있는 팀원(디자이너)은 캡처 스크립트와 Canva 파일 내려받기만 실행할 수 있다.
     if (toolName === 'Bash' && !member.capabilities.includes('code')) {
-      return member.capabilities.includes('shot') && isShotCommand(input?.command)
-        ? allow(input)
-        : { behavior: 'deny', message: `명령 실행은 화면 캡처만 할 수 있습니다: node "${SHOT_SCRIPT}" <주소 또는 파일> <저장할 PNG> [가로] [세로]` };
+      if (member.capabilities.includes('shot') && isShotCommand(input?.command)) return allow(input);
+      if (canvaOn(member) && isFetchCommand(input?.command)) return allow(input);
+      return { behavior: 'deny', message: `명령 실행은 화면 캡처와 Canva 파일 내려받기만 할 수 있습니다: node "${SHOT_SCRIPT}" <주소 또는 파일> <저장할 PNG> [가로] [세로] / node "${FETCH_SCRIPT}" <Canva 내보내기 주소> <저장 경로>` };
     }
     if (['Write', 'Edit', 'MultiEdit'].includes(toolName) && member.capabilities.includes('files') && target && insideDir(base, target)) {
       return allow(input);
@@ -445,6 +469,7 @@ async function runJob(job) {
         // 팀장(Opus·높음)은 판단과 정리가 일이라 단계를 짧게 묶는다 — 파일을 오래 뒤지면 사용량이 크게 는다
         (member.id === LEADER_ID ? LEADER_MAX_TURNS : member.capabilities.includes('shot') || member.capabilities.includes('code') ? HEAVY_MAX_TURNS : delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
+      ...(canvaOn(member) && !o.noTools && !o.tools ? { mcpServers: CANVA_MCP } : {}),
       onStart: () => {
         job.status = 'running';
         job.startedAt = new Date().toISOString();

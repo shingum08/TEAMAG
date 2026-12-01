@@ -35,7 +35,7 @@
   const PHASE_LABEL = { meeting: '회의', work: '섹션 작성', feedback: '상호 피드백', compile: '정리' };
   const TASK_STATUS = { todo: '할 일', doing: '진행 중', done: '완료' };
   const STAGES = [['meeting', '팀 회의'], ['work', '섹션 작성'], ['feedback', '상호 피드백'], ['compile', '보고서 정리']];
-  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처' };
+  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처', canva: 'Canva' };
 
   // ---------- 공통 도우미 ----------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -423,6 +423,13 @@
       ${dms.map(roomItemHtml).join('')}`;
   }
 
+  function canvaLabel(st) {
+    if (!st) return '· 아직 확인 전';
+    if (st.status === 'needs-auth') return '· 로그인 필요 (9_Canva_연결.bat)';
+    if (st.status === 'failed') return '· 연결 실패';
+    if (st.tools > 0) return '· 연결됨';
+    return '· 확인 중';
+  }
   function renderUsage() {
     const s = state.status;
     if (!s) return;
@@ -443,6 +450,7 @@
         <select data-pref="leaderEffort" data-pref-kind="text">${[['high', '높음'], ['medium', '보통'], ['low', '낮음']].map(([v, t]) => `<option value="${v}" ${(s.prefs?.leaderEffort || 'high') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label class="pref" title="새 요청을 모든 팀원이 보고 한 줄 판단을 남깁니다(가벼운 모델). 실제 작업은 팀장이 정합니다."><input type="checkbox" data-pref="topicShare" ${s.prefs?.topicShare !== false ? 'checked' : ''}> 토픽 공유 (팀원 한 줄 판단)</label>
       <label class="pref" title="결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 결과물에 반영합니다."><input type="checkbox" data-pref="crossComments" ${s.prefs?.crossComments !== false ? 'checked' : ''}> 팀원 상호 코멘트</label>
+      <label class="pref" title="디자이너가 포스터·카드뉴스·배너 같은 그래픽을 Canva로 만듭니다. 처음 한 번 9_Canva_연결.bat으로 로그인해야 합니다."><input type="checkbox" data-pref="canva" ${s.prefs?.canva !== false ? 'checked' : ''}> Canva 사용 <span class="pref-sum">${canvaLabel(s.mcp?.canva)}</span></label>
       <label class="pref" title="디자이너가 2명 이상 불리면 함께 작업합니다. 사용량이 늘어납니다.">디자인 잼
         <select data-pref="designJamSize">${[[0, '끄기'], [2, '최대 2명'], [3, '최대 3명']].map(([v, t]) => `<option value="${v}" ${Number(s.prefs?.designJamSize ?? 3) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       ${Number(s.prefs?.designJamSize ?? 3) >= 2 ? `
@@ -549,6 +557,7 @@
     web: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>',
     files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 13h6M9 17h4"/></svg>',
     shot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+    canva: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 9.5a4 4 0 1 0 0 5"/></svg>',
     code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 10l3 2-3 2M13 14h3"/></svg>',
   };
   function memberCardHtml(m) {
@@ -1326,7 +1335,7 @@
         await post('/api/prefs', { [key]: value });
         if (key === 'autoApprove') toast(value ? '명령 실행을 자동 승인합니다. 위험한 명령은 계속 막습니다.' : '명령 실행 전에 승인을 받습니다.');
         if (key.startsWith('design')) toast('다음 디자인 잼부터 적용됩니다.');
-        if (['leaderModel', 'leaderEffort', 'topicShare', 'crossComments'].includes(key)) toast('다음 요청부터 적용됩니다.');
+        if (['leaderModel', 'leaderEffort', 'topicShare', 'crossComments', 'canva'].includes(key)) toast('다음 요청부터 적용됩니다.');
       } catch (err) { toast(err.message); }
       return;
     }

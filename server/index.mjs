@@ -10,7 +10,7 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import { PATHS, ensureFolders, loadSettings } from './paths.mjs';
 import { createPersona, updatePersona, removePersona, resetPersona, personaTemplates, loadPersonas, publicMember } from './personas.mjs';
-import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey } from './claude.mjs';
+import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey, getMcpStatus } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { listApprovals, decideApproval, onApprovalsChange } from './approvals.mjs';
 import * as db from './db.mjs';
@@ -114,6 +114,7 @@ function statusPayload() {
     plan: settings.plan,
     concurrency: concurrencyState(),
     usingApiKey: usingApiKey(),
+    mcp: getMcpStatus(),
     usage: summarizeUsage(getLastRateLimit()),
     alerts: settings.usageAlerts,
     workspace: PATHS.workspace,

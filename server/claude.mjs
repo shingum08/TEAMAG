@@ -12,7 +12,24 @@ const CAPABILITY_TOOLS = {
   files: ['Write', 'Edit'],
   code: ['Bash'],
   shot: ['Bash'], // 화면 캡처 스크립트만 (orchestrator가 다른 명령은 막는다)
+  canva: ['Bash'], // Canva 도구는 MCP로 붙고, Bash는 Canva 내보내기 파일 내려받기 스크립트만
 };
+
+// ---- 외부 디자인 도구 (MCP) ----
+// Canva: PC의 Claude Code에서 한 번 로그인해 두면(9_Canva_연결.bat) 그 인증을 그대로 쓴다.
+export const CANVA_MCP = { canva: { type: 'http', url: 'https://mcp.canva.com/mcp' } };
+const mcpStatus = {}; // 서버 이름 → { status, at, tools }
+export function getMcpStatus() {
+  return mcpStatus;
+}
+function noteMcp(init) {
+  for (const s of init?.mcp_servers || []) {
+    const tools = (init.tools || []).filter((t) => t.startsWith(`mcp__${s.name}__`)).length;
+    // pending은 "아직 연결 중"일 수 있어 이전의 확실한 상태를 덮지 않는다
+    if (s.status === 'pending' && mcpStatus[s.name] && mcpStatus[s.name].status !== 'pending') continue;
+    mcpStatus[s.name] = { status: s.status, at: new Date().toISOString(), tools };
+  }
+}
 
 export function toolsFor(capabilities = []) {
   const set = new Set(CAPABILITY_TOOLS.base);
@@ -75,6 +92,7 @@ function describeActivity(name, input = {}) {
     return t.length > n ? `${t.slice(0, n)}…` : t;
   };
   const file = (p) => (p ? path.basename(String(p)) : '');
+  if (String(name).startsWith('mcp__canva__')) return `Canva: ${String(name).slice(12).replace(/[-_]/g, ' ')}`;
   switch (name) {
     case 'WebSearch':
       return `웹 검색: ${short(input.query)}`;
@@ -131,6 +149,7 @@ export async function ask({
   cwd = PATHS.workspace,
   onStart,
   effort, // 'low' | 'medium' | 'high' | 'xhigh' | 'max' (생각 깊이. 높을수록 품질↑ 사용량↑)
+  mcpServers, // 외부 도구(MCP) 서버 — 예: CANVA_MCP
 }) {
   await acquire();
   if (signal?.aborted) {
@@ -165,6 +184,7 @@ export async function ask({
         ...(canUseTool && tools.length ? { canUseTool } : {}),
         settingSources: [],
         ...(effort ? { effort } : {}),
+        ...(mcpServers && tools.length ? { mcpServers } : {}),
         abortController,
         ...(resume ? { resume } : {}),
       },
@@ -176,6 +196,7 @@ export async function ask({
       for await (const m of q) {
       if (m.type === 'system' && m.subtype === 'init') {
         init = m;
+        if (mcpServers) noteMcp(m);
       } else if (m.type === 'assistant') {
         for (const block of m.message?.content ?? []) {
           if (block.type === 'text') text += block.text;
