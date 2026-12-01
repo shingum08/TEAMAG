@@ -6,7 +6,7 @@
 // - runTask: 프로젝트 진행(projects.mjs)이 모델·도구·분량을 정해 팀원 한 명에게 일을 시킬 때 쓴다.
 import { randomUUID } from 'node:crypto';
 import * as db from './db.mjs';
-import { ask, toolsFor, getLastRateLimit, CANVA_MCP } from './claude.mjs';
+import { ask, toolsFor, getLastRateLimit, CANVA_MCP, FIGMA_MCP } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { getPrefs } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
@@ -50,6 +50,11 @@ const LIBRARY_DIR = path.join(PATHS.root, 'library');
 export const FETCH_SCRIPT = path.join(PATHS.root, 'tools', 'fetch.mjs');
 const isFetchCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n$`]*tools[\\/]fetch\.mjs"?\s+"?https:\/\/[^\s"$`\\]+"?\s+"?[^;&|`$><\n]+$/i.test(String(cmd || ''));
 const canvaOn = (member) => member.capabilities.includes('canva') && getPrefs().canva !== false;
+const figmaOn = (member) => member.capabilities.includes('figma') && getPrefs().figma !== false;
+const mcpFor = (member) => {
+  const out = { ...(canvaOn(member) ? CANVA_MCP : {}), ...(figmaOn(member) ? FIGMA_MCP : {}) };
+  return Object.keys(out).length ? out : null;
+};
 const isShotCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n]*tools[\\/]screenshot\.mjs"?\s+[^;&|`$><]+$/i.test(String(cmd || ''));
 
 // 디자이너로 보는 팀원: 화면 캡처 능력이 있거나 디자이너를 바탕으로 만든 팀원
@@ -194,6 +199,17 @@ function roomNote(room, member, roomMembers, opts = {}) {
                 '- Canva 도구가 보이지 않거나 로그인 오류가 나면 HTML로 만들고, 답변 끝에 "Canva 연결이 필요합니다 (9_Canva_연결.bat)"라고 적는다.',
               ]
             : []),
+          ...(figmaOn(member) && !opts.jam
+            ? [
+                '',
+                '[Figma — 웹·앱 화면, 랜딩 페이지, 디자인 시스템처럼 "편집 가능한 원본"이 중요한 화면 디자인은 Figma로 만든다. 사용자가 Figma로 달라고 하면 반드시 Figma]',
+                '- 순서: ① 사용자가 준 Figma 링크가 있으면 그 파일, 없으면 Figma 도구로 새 파일을 만든다. ② use_figma로 프레임·오토 레이아웃·텍스트 스타일·색 변수를 갖춘 실제 Figma 레이어로 그린다 (그림 한 장으로 붙이지 않는다). ③ 사진·3D 소재가 필요하면 Figma의 이미지 생성(generate_image)이나 업로드 도구를 쓴다. ④ 화면 캡처 도구로 결과를 직접 보고 고친다. ⑤ 답변에 Figma 파일 링크를 적는다.',
+                '- 이미 만든 HTML 시안이 있으면 Figma 도구의 "웹 페이지를 Figma 디자인으로 가져오기"로 편집 가능한 레이어로 옮길 수 있다.',
+                '- 글꼴은 Figma에서 쓸 수 있는 것만 (Google Fonts 계열, 예: Noto Sans KR·Black Han Sans). Figma 쓰기는 유료 플랜(Professional 이상) 편집 권한이 필요하다.',
+                '- Figma 도구가 보이지 않거나 권한·한도 오류가 나면 HTML로 만들고, 답변 끝에 "Figma 연결이 필요합니다 (10_Figma_연결.bat)" 또는 받은 오류를 그대로 적는다.',
+                '- 포스터·카드뉴스처럼 그래픽 한 장이면 Figma보다 Canva가 낫다 (소재가 많다).',
+              ]
+            : []),
           // 무작위 시드는 혼자 작업할 때와 각자 시안 단계에만 (함께 만들기는 발산 지시 안에 슬롯별로 넣는다)
           ...(!opts.jam || opts.jam === 'direction' ? ['', designSeedNote(opts.jam ? 'jam' : 'solo')] : []),
         ]
@@ -225,6 +241,9 @@ function roomNote(room, member, roomMembers, opts = {}) {
         '- 결과를 낸 팀원이 2명 이상이면 서로의 결과에 @멘션 댓글을 주고받고 반영한 뒤 너에게 돌아온다.',
         ...(getPrefs().canva !== false && roomMembers.some((m) => m.capabilities.includes('canva'))
           ? ['- 포스터·카드뉴스·배너·썸네일·초대장·상세페이지처럼 그래픽 한 장이 결과물이면 Canva를 쓸 수 있는 디자이너 1명에게 맡긴다 (Canva 소재로 만들어 품질이 높고 사용량도 적다). 디자인 잼(여러 명)은 웹 화면처럼 HTML로 만드는 일에 쓴다.']
+          : []),
+        ...(getPrefs().figma !== false && roomMembers.some((m) => m.capabilities.includes('figma'))
+          ? ['- 웹·앱 화면을 편집 가능한 원본으로 받고 싶어 하거나 "피그마로" 요청하면 Figma를 쓸 수 있는 디자이너 1명에게 맡긴다 (지시에 "Figma로"를 적는다).']
           : []),
         '- 팀원 의견이 돌아오면 서로 다른 의견을 조율해 사용자에게 보일 최종 보고 하나로 정리한다. 팀원 답을 그대로 나열하지 않는다. 사용자가 정해야 할 것이 있으면 질문 하나로 끝낸다.',
         '- 긴 문서나 여러 파트의 결과물이 필요한 일이면 사용자에게 방 위쪽의 "킥오프"로 프로젝트를 시작하자고 제안한다 (회의 → 섹션 작성 → 상호 피드백 → 보고서 1개).',
@@ -270,6 +289,9 @@ function makeCanUseTool(member, job, base) {
     // Canva 도구 (Canva 능력이 있는 팀원만)
     if (String(toolName).startsWith('mcp__canva__')) {
       return canvaOn(member) ? allow(input) : { behavior: 'deny', message: 'Canva를 쓸 수 없는 팀원입니다.' };
+    }
+    if (String(toolName).startsWith('mcp__figma__')) {
+      return figmaOn(member) ? allow(input) : { behavior: 'deny', message: 'Figma를 쓸 수 없는 팀원입니다.' };
     }
     // 화면 캡처·Canva 능력만 있는 팀원(디자이너)은 캡처 스크립트와 Canva 파일 내려받기만 실행할 수 있다.
     if (toolName === 'Bash' && !member.capabilities.includes('code')) {
@@ -469,7 +491,7 @@ async function runJob(job) {
         // 팀장(Opus·높음)은 판단과 정리가 일이라 단계를 짧게 묶는다 — 파일을 오래 뒤지면 사용량이 크게 는다
         (member.id === LEADER_ID ? LEADER_MAX_TURNS : member.capabilities.includes('shot') || member.capabilities.includes('code') ? HEAVY_MAX_TURNS : delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
-      ...(canvaOn(member) && !o.noTools && !o.tools ? { mcpServers: CANVA_MCP } : {}),
+      ...(mcpFor(member) && !o.noTools && !o.tools ? { mcpServers: mcpFor(member) } : {}),
       onStart: () => {
         job.status = 'running';
         job.startedAt = new Date().toISOString();

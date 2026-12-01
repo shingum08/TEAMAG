@@ -18,6 +18,7 @@ const DEFAULTS = {
   topicModel: 'haiku', // 토픽 공유에 쓰는 모델
   crossComments: true, // 결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 반영한다
   canva: true, // Canva 능력이 있는 팀원에게 Canva 도구를 붙인다 (9_Canva_연결.bat으로 로그인 필요)
+  figma: true, // Figma 능력이 있는 팀원에게 Figma 도구를 붙인다 (10_Figma_연결.bat으로 로그인 필요)
 };
 let cache = null;
 
@@ -53,7 +54,7 @@ export function setPrefs(patch = {}) {
   if (['opus', 'sonnet', 'fable'].includes(patch.leaderModel)) next.leaderModel = patch.leaderModel;
   if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.leaderEffort)) next.leaderEffort = patch.leaderEffort;
   if (['haiku', 'sonnet'].includes(patch.topicModel)) next.topicModel = patch.topicModel;
-  for (const key of ['topicShare', 'crossComments', 'canva']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
+  for (const key of ['topicShare', 'crossComments', 'canva', 'figma']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
   ensureFolders();
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
   cache = next;

@@ -20,7 +20,7 @@ pause
 call claude
 echo.
 echo [3/3] Team AG에서 Canva를 쓸 수 있는지 확인합니다.
-node scripts\canva-test.mjs
+node scripts\mcp-test.mjs canva
 echo.
 echo 끝났습니다. Team AG가 켜져 있으면 다시 켜 주세요.
 pause

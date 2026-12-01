@@ -13,11 +13,15 @@ const CAPABILITY_TOOLS = {
   code: ['Bash'],
   shot: ['Bash'], // 화면 캡처 스크립트만 (orchestrator가 다른 명령은 막는다)
   canva: ['Bash'], // Canva 도구는 MCP로 붙고, Bash는 Canva 내보내기 파일 내려받기 스크립트만
+  figma: [], // Figma 도구는 MCP로 붙는다
 };
 
 // ---- 외부 디자인 도구 (MCP) ----
 // Canva: PC의 Claude Code에서 한 번 로그인해 두면(9_Canva_연결.bat) 그 인증을 그대로 쓴다.
 export const CANVA_MCP = { canva: { type: 'http', url: 'https://mcp.canva.com/mcp' } };
+// Figma: 10_Figma_연결.bat으로 한 번 로그인. 캔버스에 직접 그리기는 Figma 유료 플랜(Professional 이상)의 편집 권한이 필요하다.
+export const FIGMA_MCP = { figma: { type: 'http', url: 'https://mcp.figma.com/mcp' } };
+export const DESIGN_MCP = { ...CANVA_MCP, ...FIGMA_MCP };
 const mcpStatus = {}; // 서버 이름 → { status, at, tools }
 export function getMcpStatus() {
   return mcpStatus;
@@ -93,6 +97,7 @@ function describeActivity(name, input = {}) {
   };
   const file = (p) => (p ? path.basename(String(p)) : '');
   if (String(name).startsWith('mcp__canva__')) return `Canva: ${String(name).slice(12).replace(/[-_]/g, ' ')}`;
+  if (String(name).startsWith('mcp__figma__')) return `Figma: ${String(name).slice(12).replace(/[-_]/g, ' ')}`;
   switch (name) {
     case 'WebSearch':
       return `웹 검색: ${short(input.query)}`;
