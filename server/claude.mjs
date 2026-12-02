@@ -190,6 +190,7 @@ export async function ask({
   onStart,
   effort, // 'low' | 'medium' | 'high' | 'xhigh' | 'max' (생각 깊이. 높을수록 품질↑ 사용량↑)
   mcpServers, // 외부 도구(MCP) 서버 — 예: CANVA_MCP
+  onToolResult, // 도구 결과 원문을 받는 콜백 (비교 테스트에서 인용 검증용)
 }) {
   await acquire();
   if (signal?.aborted) {
@@ -245,6 +246,13 @@ export async function ask({
             toolCalls += 1;
             onActivity?.(describeActivity(block.name, block.input), { name: block.name, input: block.input });
           }
+        }
+      } else if (m.type === 'user' && onToolResult) {
+        for (const block of m.message?.content ?? []) {
+          if (block.type !== 'tool_result') continue;
+          const c = block.content;
+          const textOut = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x.text || '').join('\n') : '';
+          onToolResult(textOut);
         }
       } else if (m.type === 'rate_limit_event') {
         rateLimit = m.rate_limit_info ?? m;
