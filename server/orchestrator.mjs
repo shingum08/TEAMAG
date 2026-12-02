@@ -6,7 +6,7 @@
 // - runTask: 프로젝트 진행(projects.mjs)이 모델·도구·분량을 정해 팀원 한 명에게 일을 시킬 때 쓴다.
 import { randomUUID } from 'node:crypto';
 import * as db from './db.mjs';
-import { ask, toolsFor, getLastRateLimit, CANVA_MCP, FIGMA_MCP } from './claude.mjs';
+import { ask, toolsFor, getLastRateLimit, CANVA_MCP, FIGMA_MCP, dataMcp } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { getPrefs } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
@@ -51,8 +51,10 @@ export const FETCH_SCRIPT = path.join(PATHS.root, 'tools', 'fetch.mjs');
 const isFetchCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n$`]*tools[\\/]fetch\.mjs"?\s+"?https:\/\/[^\s"$`\\]+"?\s+"?[^;&|`$><\n]+$/i.test(String(cmd || ''));
 const canvaOn = (member) => member.capabilities.includes('canva') && getPrefs().canva !== false;
 const figmaOn = (member) => member.capabilities.includes('figma') && getPrefs().figma !== false;
+const DATA_CAPS = ['law', 'dart', 'kosis'];
+const dataCapsOf = (member) => DATA_CAPS.filter((c) => member.capabilities.includes(c));
 const mcpFor = (member) => {
-  const out = { ...(canvaOn(member) ? CANVA_MCP : {}), ...(figmaOn(member) ? FIGMA_MCP : {}) };
+  const out = { ...(canvaOn(member) ? CANVA_MCP : {}), ...(figmaOn(member) ? FIGMA_MCP : {}), ...dataMcp(dataCapsOf(member)) };
   return Object.keys(out).length ? out : null;
 };
 const isShotCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n]*tools[\\/]screenshot\.mjs"?\s+[^;&|`$><]+$/i.test(String(cmd || ''));
@@ -239,6 +241,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
         gradeGuide(),
         '- 같은 분야 팀원을 2명 이상 부르면 자동으로 협업한다: 방향·뼈대를 글로 논의 → 가장 좋은 방향 1명이 진행 → 나머지는 보조·평가·피드백·개선. 방향이 열려 있고 품질이 중요할 때만 여럿을 부른다.',
         '- 결과를 낸 팀원이 2명 이상이면 서로의 결과에 @멘션 댓글을 주고받고 반영한 뒤 너에게 돌아온다.',
+        '- 마케팅·콘텐츠 결과물에 광고 문구(최고·유일·무료·할인·효능), 가격·혜택 표시, 개인정보 수집, 후기·체험단, 타사 비교가 들어가면 법률 검토자도 함께 부른다 (표시광고법·개인정보보호법·전자상거래법 검토).',
         ...(getPrefs().canva !== false && roomMembers.some((m) => m.capabilities.includes('canva'))
           ? ['- 포스터·카드뉴스·배너·썸네일·초대장·상세페이지처럼 그래픽 한 장이 결과물이면 Canva를 쓸 수 있는 디자이너 1명에게 맡긴다 (Canva 소재로 만들어 품질이 높고 사용량도 적다). 디자인 잼(여러 명)은 웹 화면처럼 HTML로 만드는 일에 쓴다.']
           : []),
@@ -263,6 +266,24 @@ function roomNote(room, member, roomMembers, opts = {}) {
     }
     const pnote = projectNote(room.id, member.id);
     if (pnote) lines.push('', pnote);
+  }
+  // 공공·공식 원천 데이터 도구 안내
+  const dcaps = dataCapsOf(member);
+  if (dcaps.length) {
+    const have = Object.keys(dataMcp(dcaps));
+    lines.push('', '[원천 데이터 도구 — 기억이나 웹 요약보다 원천 데이터가 우선이다]');
+    if (dcaps.includes('law'))
+      lines.push(have.includes('law')
+        ? '- 법령·판례·법령해석례는 반드시 법령·판례 도구(mcp__law__)로 원문을 찾아 인용한다: 법령명 제○조(시행일), 판례는 법원·선고일·사건번호. 인용 검증 도구가 있으면 최종 답 전에 인용을 검증한다. 도구에서 찾지 못한 조문·판례는 쓰지 않거나 "확인 필요"로 표시한다.'
+        : '- 법령·판례 도구가 연결되지 않았다. 웹에서 국가법령정보센터(law.go.kr) 원문을 확인하고, 답변 끝에 "법령 데이터 연결이 필요합니다 (11_데이터_연결.bat)"라고 적는다.');
+    if (dcaps.includes('dart'))
+      lines.push(have.includes('dart')
+        ? '- 국내 기업의 재무·공시·지분은 DART 도구(mcp__dart__)의 원자료로 쓴다: 회사명·사업연도·보고서 종류(사업/반기/분기)·단위를 함께 적는다.'
+        : '- DART 도구가 연결되지 않았다. 기업 재무 수치는 dart.fss.or.kr 원문을 확인한 것만 쓴다.');
+    if (dcaps.includes('kosis'))
+      lines.push(have.includes('kosis')
+        ? '- 공식 통계는 KOSIS 도구(mcp__kosis__)로 통계표를 찾아 쓴다: 통계표명·작성기관·기준 시점·단위를 적고, 수치 검증 도구가 있으면 핵심 수치를 검증한다.'
+        : '- KOSIS 도구가 연결되지 않았다. 통계는 kosis.kr 원문을 확인한 것만 쓴다.');
   }
   return lines.join('\n');
 }
@@ -290,6 +311,9 @@ function makeCanUseTool(member, job, base) {
     if (String(toolName).startsWith('mcp__canva__')) {
       return canvaOn(member) ? allow(input) : { behavior: 'deny', message: 'Canva를 쓸 수 없는 팀원입니다.' };
     }
+    // 공공 데이터 조회 도구 (읽기 전용) — 해당 능력이 있는 팀원만
+    const dm = String(toolName).match(/^mcp__(law|dart|kosis)__/);
+    if (dm) return member.capabilities.includes(dm[1]) ? allow(input) : { behavior: 'deny', message: '이 데이터 도구를 쓸 수 없는 팀원입니다.' };
     if (String(toolName).startsWith('mcp__figma__')) {
       return figmaOn(member) ? allow(input) : { behavior: 'deny', message: 'Figma를 쓸 수 없는 팀원입니다.' };
     }

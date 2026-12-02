@@ -10,7 +10,7 @@ import { PATHS } from './paths.mjs';
 const COMMON_FILE = '_공통규칙.md';
 const CUSTOM_DIR = path.join(PATHS.personas, 'custom');
 const OVERRIDES_FILE = path.join(CUSTOM_DIR, '_기본팀원_변경.json');
-const CAPS = ['web', 'files', 'code', 'shot', 'canva', 'figma'];
+const CAPS = ['web', 'files', 'code', 'shot', 'canva', 'figma', 'law', 'dart', 'kosis'];
 const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 
 // 역할별 정확성 규칙을 붙일 기본 역할 (사용자가 만든 팀원은 base 로 따른다)
@@ -78,7 +78,7 @@ function readDir(dir, custom) {
   if (!fs.existsSync(dir)) return [];
   return fs
     .readdirSync(dir)
-    .filter((f) => f.endsWith('.md') && f !== COMMON_FILE)
+    .filter((f) => f.endsWith('.md') && f !== COMMON_FILE && !f.startsWith('_')) // _로 시작하는 파일은 팀원이 아니다 (_회사정보.md 등)
     .sort()
     .map((f) => {
       const { meta, body } = parseFrontmatter(fs.readFileSync(path.join(dir, f), 'utf8'));
@@ -124,6 +124,44 @@ const FACT_RULES = `[사실 기반 규칙 — 이 역할은 반드시 지킨다]
 - 답 끝에 "확인한 사실 / 가정" 을 짧게 나눠 적는다.`;
 
 // 공통 규칙 + 오늘 날짜 + 팀원 프롬프트 + 관점 + 역할 규칙 + 말투 + 현재 단계 안내
+// 회사·사용자 정보: 모든 팀원이 읽는 기본 정보 (personas/custom/_회사정보.md, 화면에서 고칠 수 있다)
+export const COMPANY_TEMPLATE = `# 우리 회사·사용자 정보
+> 모든 팀원이 일할 때 참고합니다. 아는 것만 채우고 나머지는 비워 두세요.
+
+- 회사·서비스 이름:
+- 하는 일 (한두 줄):
+- 주요 고객:
+- 경쟁사:
+- 브랜드 말투 (예: 친근한 존댓말):
+- 브랜드 색·글꼴:
+- 예산·인력 규모:
+- 위험을 얼마나 감수하는지 (보수적 / 보통 / 공격적):
+- 자주 하는 일:
+
+## 메모
+`;
+function companyFile() {
+  return path.join(CUSTOM_DIR, '_회사정보.md');
+}
+export function readCompany() {
+  try {
+    return fs.readFileSync(companyFile(), 'utf8');
+  } catch {
+    return COMPANY_TEMPLATE;
+  }
+}
+export function writeCompany(text) {
+  fs.mkdirSync(CUSTOM_DIR, { recursive: true });
+  fs.writeFileSync(companyFile(), String(text || '').slice(0, 8000), 'utf8');
+}
+function companyNote() {
+  const raw = readCompany();
+  const filled = raw.split('\n').filter((l) => /^-\s*[^:：]+[:：]\s*\S/.test(l));
+  const memo = (raw.split(/^##\s*메모\s*$/m)[1] || '').trim();
+  if (!filled.length && !memo) return '';
+  return `[우리 회사·사용자 정보 — 모든 결과물에 반영한다]\n${[...filled, memo].filter(Boolean).join('\n')}`;
+}
+
 export function buildSystemPrompt(member, { stageNote } = {}) {
   const team = loadPersonas();
   const names = team.map((m) => m.name).join(', ');
@@ -132,6 +170,7 @@ export function buildSystemPrompt(member, { stageNote } = {}) {
   if (member.perspective) parts.push(`[이 팀원의 관점]\n${member.perspective}\n같은 역할의 다른 팀원이 있어도 이 관점을 분명히 드러낸다. 다른 의견이 있으면 근거와 함께 말한다.`);
   if (member.extra && !member.custom) parts.push(`[사용자가 덧붙인 지시]\n${member.extra}`);
   if (FACT_ROLES.has(member.base) || FACT_ROLES.has(member.id)) parts.push(FACT_RULES);
+  parts.push(companyNote());
   parts.push(`[말투]\n대화할 때 말투: ${member.tone}`);
   if (stageNote) parts.push(stageNote);
   return parts.filter(Boolean).join('\n\n');

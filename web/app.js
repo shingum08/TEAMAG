@@ -35,7 +35,7 @@
   const PHASE_LABEL = { meeting: '회의', work: '섹션 작성', feedback: '상호 피드백', compile: '정리' };
   const TASK_STATUS = { todo: '할 일', doing: '진행 중', done: '완료' };
   const STAGES = [['meeting', '팀 회의'], ['work', '섹션 작성'], ['feedback', '상호 피드백'], ['compile', '보고서 정리']];
-  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처', canva: 'Canva', figma: 'Figma' };
+  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처', canva: 'Canva', figma: 'Figma', law: '법령·판례', dart: 'DART 공시', kosis: 'KOSIS 통계' };
 
   // ---------- 공통 도우미 ----------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -423,6 +423,37 @@
       ${dms.map(roomItemHtml).join('')}`;
   }
 
+  function dataLabel(s) {
+    const names = { law: '법령', dart: 'DART', kosis: 'KOSIS' };
+    const parts = Object.entries(names).map(([k, n]) => {
+      if (!s.dataKeys?.[k]) return `${n} –`;
+      const st = s.mcp?.[k];
+      if (st?.status === 'failed' || st?.status === 'needs-auth') return `${n} ✕`;
+      return `${n} ${st?.tools > 0 ? '✓' : '·'}`;
+    });
+    return parts.join(' · ');
+  }
+  async function openCompany() {
+    const { text } = await api('/api/company');
+    const dlg = document.createElement('dialog');
+    dlg.className = 'company-dlg';
+    dlg.innerHTML = `<form method="dialog"><h3>회사·사용자 정보</h3><p class="muted">모든 팀원이 일할 때 참고합니다. 아는 것만 채우세요.</p>
+      <textarea spellcheck="false"></textarea><div class="row"><button value="cancel">닫기</button><button value="save" class="primary">저장</button></div></form>`;
+    dlg.querySelector('textarea').value = text;
+    document.body.append(dlg);
+    dlg.addEventListener('close', async () => {
+      if (dlg.returnValue === 'save') {
+        try {
+          await post('/api/company', { text: dlg.querySelector('textarea').value });
+          toast('저장했습니다. 다음 요청부터 모든 팀원이 참고합니다.');
+        } catch (err) {
+          toast(err.message);
+        }
+      }
+      dlg.remove();
+    });
+    dlg.showModal();
+  }
   function canvaLabel(st, bat) {
     if (!st) return '· 아직 확인 전';
     if (st.status === 'needs-auth') return `· 로그인 필요 (${bat})`;
@@ -452,6 +483,8 @@
       <label class="pref" title="결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 결과물에 반영합니다."><input type="checkbox" data-pref="crossComments" ${s.prefs?.crossComments !== false ? 'checked' : ''}> 팀원 상호 코멘트</label>
       <label class="pref" title="디자이너가 포스터·카드뉴스·배너 같은 그래픽을 Canva로 만듭니다. 처음 한 번 9_Canva_연결.bat으로 로그인해야 합니다."><input type="checkbox" data-pref="canva" ${s.prefs?.canva !== false ? 'checked' : ''}> Canva 사용 <span class="pref-sum">${canvaLabel(s.mcp?.canva, '9_Canva_연결.bat')}</span></label>
       <label class="pref" title="디자이너가 웹·앱 화면을 편집 가능한 Figma 원본으로 만듭니다. 처음 한 번 10_Figma_연결.bat으로 로그인해야 하고, Figma 유료 플랜이 필요합니다."><input type="checkbox" data-pref="figma" ${s.prefs?.figma !== false ? 'checked' : ''}> Figma 사용 <span class="pref-sum">${canvaLabel(s.mcp?.figma, '10_Figma_연결.bat')}</span></label>
+      <div class="pref" title="법률·리서치·기획 팀원이 법제처·DART·KOSIS 원천 데이터를 직접 조회합니다. 11_데이터_연결.bat에서 키를 넣습니다.">공공 데이터 <span class="pref-sum">${dataLabel(s)}</span></div>
+      <button type="button" class="pref-link" data-company>회사·사용자 정보 편집</button>
       <label class="pref" title="디자이너가 2명 이상 불리면 함께 작업합니다. 사용량이 늘어납니다.">디자인 잼
         <select data-pref="designJamSize">${[[0, '끄기'], [2, '최대 2명'], [3, '최대 3명']].map(([v, t]) => `<option value="${v}" ${Number(s.prefs?.designJamSize ?? 3) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       ${Number(s.prefs?.designJamSize ?? 3) >= 2 ? `
@@ -1609,6 +1642,7 @@
       try { await post(`/api/approvals/${appr.dataset.approve}`, { allow: appr.dataset.allow === '1' }); } catch (err) { toast(err.message); }
       return;
     }
+    if (t.closest('[data-company]')) return openCompany();
     const choose = t.closest('[data-choose]');
     if (choose) {
       const card = choose.closest('[data-gate]');

@@ -4,10 +4,10 @@ import { ensureFolders } from '../server/paths.mjs';
 
 ensureFolders();
 const name = (process.argv[2] || 'canva').toLowerCase();
-const LABEL = { canva: 'Canva', figma: 'Figma' };
-const BAT = { canva: '9_Canva_연결.bat', figma: '10_Figma_연결.bat' };
+const LABEL = { canva: 'Canva', figma: 'Figma', law: '법령·판례(법제처)', dart: 'DART 전자공시', kosis: 'KOSIS 통계' };
+const BAT = { canva: '9_Canva_연결.bat', figma: '10_Figma_연결.bat', law: '11_데이터_연결.bat', dart: '11_데이터_연결.bat', kosis: '11_데이터_연결.bat' };
 if (!LABEL[name]) {
-  console.log('사용법: node scripts/mcp-test.mjs canva | figma');
+  console.log('사용법: node scripts/mcp-test.mjs canva | figma | law | dart | kosis');
   process.exit(1);
 }
 let mod;
@@ -18,8 +18,13 @@ try {
   console.log(err.message);
   process.exit(1);
 }
-const { ask, CANVA_MCP, FIGMA_MCP, getMcpStatus } = mod;
-console.log(`${LABEL[name]} 연결을 확인하는 중입니다... (수십 초 걸릴 수 있습니다)`);
+const { ask, CANVA_MCP, FIGMA_MCP, dataMcp, getMcpStatus } = mod;
+const servers = name === 'canva' ? CANVA_MCP : name === 'figma' ? FIGMA_MCP : dataMcp([name]);
+if (!Object.keys(servers).length) {
+  console.log(`[건너뜀] ${LABEL[name]} 키가 없습니다.`);
+  process.exit(0);
+}
+console.log(`${LABEL[name]} 연결을 확인하는 중입니다... (처음에는 구성요소를 내려받느라 1~2분 걸릴 수 있습니다)`);
 try {
   await ask({
     systemPrompt: '너는 Team AG의 연결 확인 담당이다. 도구를 쓰지 말고 한 단어로만 답한다.',
@@ -27,11 +32,11 @@ try {
     model: 'haiku',
     tools: ['Read'],
     maxTurns: 2,
-    mcpServers: name === 'canva' ? CANVA_MCP : FIGMA_MCP,
+    mcpServers: servers,
     canUseTool: async () => ({ behavior: 'deny', message: '연결 확인 중에는 도구를 쓰지 않습니다.' }),
     memberId: `${name}-test`,
     memberName: `${LABEL[name]} 연결 확인`,
-    timeoutMs: 120000,
+    timeoutMs: 240000,
   });
 } catch (err) {
   console.log(`[실패] Claude 호출 중 오류: ${err.message}`);
@@ -40,9 +45,11 @@ try {
 const st = getMcpStatus()[name];
 console.log('');
 if (st && st.tools > 0 && st.status !== 'needs-auth' && st.status !== 'failed') {
-  console.log(`[성공] ${LABEL[name]}가 연결되었습니다. 디자이너가 쓸 수 있는 ${LABEL[name]} 도구 ${st.tools}개`);
+  console.log(`[성공] ${LABEL[name]} 연결됨. 팀원이 쓸 수 있는 도구 ${st.tools}개`);
 } else if (st?.status === 'needs-auth') {
-  console.log(`[로그인 필요] ${LABEL[name]} 로그인이 아직 안 되었습니다. ${BAT[name]}을 다시 실행해 /mcp 에서 ${name} 로그인을 마쳐 주세요.`);
+  console.log(name === 'canva' || name === 'figma'
+    ? `[로그인 필요] ${LABEL[name]} 로그인이 아직 안 되었습니다. ${BAT[name]}을 다시 실행해 /mcp 에서 ${name} 로그인을 마쳐 주세요.`
+    : `[인증 실패] ${LABEL[name]} 키를 확인해 주세요. ${BAT[name]}을 다시 실행해 키를 다시 넣으면 됩니다.`);
 } else {
   console.log(`[확인 필요] ${LABEL[name]} 상태: ${st ? `${st.status} (도구 ${st.tools}개)` : '정보 없음'}`);
   console.log('잠시 뒤 다시 실행해 보고, 계속 안 되면 이 화면을 Claude에게 알려주세요.');

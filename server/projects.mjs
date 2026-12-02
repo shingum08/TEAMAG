@@ -917,7 +917,7 @@ async function stageCompile(roomId, ctl) {
   const r = await runTask(
     roomId,
     LEADER_ID,
-    `${contextBlock(p)}\n\n[섹션 앞부분]\n${heads}\n\n[최종 정리]\n보고서 맨 앞에 붙일 요약과, 채팅으로 사용자에게 보낼 최종 보고를 쓴다. 섹션 본문은 Team AG가 그대로 이어 붙이므로 다시 쓰지 않는다. 도구는 쓰지 않는다.\n아래 형식을 정확히 지킨다:\n<<<요약>>>\n## 한눈에 보기\n(핵심 결론 3~6개, 사용자가 결정해야 할 것, 다음에 할 일. 30줄 이내)\n<<<보고>>>\n(사용자에게 보낼 최종 보고. 8줄 이내. 결론 먼저. 파일 이름은 쓰지 않는다)`,
+    `${contextBlock(p)}\n\n[섹션 앞부분]\n${heads}\n\n[최종 정리]\n보고서 맨 앞에 붙일 요약과, 채팅으로 사용자에게 보낼 최종 보고를 쓴다. 섹션 본문은 Team AG가 그대로 이어 붙이므로 다시 쓰지 않는다. 도구는 쓰지 않는다.\n아래 형식을 정확히 지킨다:\n<<<요약>>>\n## 한눈에 보기\n(핵심 결론 3~6개, 사용자가 결정해야 할 것, 다음에 할 일. 30줄 이내)\n## 확인 필요\n(섹션들에서 \"확인 필요\"로 표시된 항목, 출처 없이 쓰인 핵심 숫자, 섹션끼리 어긋나는 숫자를 모은다. 항목마다 어느 섹션인지 적는다. 없으면 \"없음\")\n<<<보고>>>\n(사용자에게 보낼 최종 보고. 8줄 이내. 결론 먼저. 파일 이름은 쓰지 않는다)`,
     { noTools: true, effort: 'medium', maxTurns: 2, internal: true, phase: 'compile', noTranscript: true, fresh: true, chain },
   );
   track(roomId, r);

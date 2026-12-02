@@ -9,8 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { exec } from 'node:child_process';
 import { PATHS, ensureFolders, loadSettings } from './paths.mjs';
-import { createPersona, updatePersona, removePersona, resetPersona, personaTemplates, loadPersonas, publicMember } from './personas.mjs';
-import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey, getMcpStatus } from './claude.mjs';
+import { createPersona, updatePersona, removePersona, resetPersona, personaTemplates, loadPersonas, publicMember, readCompany, writeCompany } from './personas.mjs';
+import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey, getMcpStatus, getDataKeys } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { listApprovals, decideApproval, onApprovalsChange } from './approvals.mjs';
 import * as db from './db.mjs';
@@ -115,6 +115,7 @@ function statusPayload() {
     concurrency: concurrencyState(),
     usingApiKey: usingApiKey(),
     mcp: getMcpStatus(),
+    dataKeys: Object.fromEntries(Object.entries(getDataKeys()).map(([k, v]) => [k, Boolean(v)])),
     usage: summarizeUsage(getLastRateLimit()),
     alerts: settings.usageAlerts,
     workspace: PATHS.workspace,
@@ -227,6 +228,7 @@ async function route(req, res) {
   if (req.method === 'GET') {
     if (WEB_FILES[pathname]) return serveWeb(res, WEB_FILES[pathname]);
     if (pathname === '/api/events') return addClient(req, res);
+    if (pathname === '/api/company') return sendJson(res, 200, { text: readCompany() });
     if (pathname === '/api/bootstrap') {
       return sendJson(res, 200, {
         members: membersPayload(),
@@ -392,6 +394,13 @@ async function route(req, res) {
       const prefs = setPrefs(await readJson(req));
       broadcast('status', statusPayload());
       return sendJson(res, 200, { prefs });
+    }
+
+    // 회사·사용자 정보 (모든 팀원이 읽는다)
+    if (pathname === '/api/company') {
+      const body = await readJson(req);
+      writeCompany(String(body.text ?? ''));
+      return sendJson(res, 200, { ok: true });
     }
 
     // 디자인 함께 만들기: 사용자가 방향을 고른다 (기다리는 중인 잼에만)

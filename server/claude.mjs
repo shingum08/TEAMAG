@@ -22,6 +22,39 @@ export const CANVA_MCP = { canva: { type: 'http', url: 'https://mcp.canva.com/mc
 // Figma: 10_Figma_연결.bat으로 한 번 로그인. 캔버스에 직접 그리기는 Figma 유료 플랜(Professional 이상)의 편집 권한이 필요하다.
 export const FIGMA_MCP = { figma: { type: 'http', url: 'https://mcp.figma.com/mcp' } };
 export const DESIGN_MCP = { ...CANVA_MCP, ...FIGMA_MCP };
+
+// ---- 데이터 도구 (공공·공식 원천 데이터) — 11_데이터_연결.bat에서 받은 키를 data/keys.json에 둔다 ----
+//  law: 법제처 국가법령정보 (법령·판례·해석례) — korean-law-mcp
+//  dart: 금융감독원 전자공시 (기업 재무·공시) — opendart-mcp
+//  kosis: 국가통계포털 통계 — korean-stat-mcp 공개 호스팅 서버
+const KEYS_FILE = path.join(PATHS.data, 'keys.json');
+export function getDataKeys() {
+  try {
+    return JSON.parse(fs.readFileSync(KEYS_FILE, 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+export function saveDataKeys(keys) {
+  ensureFolders();
+  fs.writeFileSync(KEYS_FILE, JSON.stringify(keys, null, 2), 'utf8');
+}
+const WIN = process.platform === 'win32';
+const npxServer = (pkg, env) => ({
+  command: WIN ? 'cmd' : 'npx',
+  args: WIN ? ['/c', 'npx', '-y', pkg] : ['-y', pkg],
+  env: { ...process.env, ...env },
+});
+export function dataMcp(names = ['law', 'dart', 'kosis']) {
+  const k = getDataKeys();
+  const out = {};
+  // 법제처 서버마다 키 이름이 달라 흔한 이름을 모두 넣는다
+  if (names.includes('law') && k.law) out.law = npxServer('korean-law-mcp', { LAW_OC: k.law, LAW_API_OC: k.law, LAW_API_KEY: k.law, OC: k.law });
+  if (names.includes('dart') && k.dart) out.dart = npxServer('opendart-mcp', { DART_API_KEY: k.dart });
+  if (names.includes('kosis') && k.kosis) out.kosis = { type: 'http', url: `https://korean-stat-mcp.seolcoding.com/mcp?apiKey=${encodeURIComponent(k.kosis)}` };
+  return out;
+}
+const DATA_LABEL = { law: '법령·판례', dart: 'DART', kosis: 'KOSIS' };
 const mcpStatus = {}; // 서버 이름 → { status, at, tools }
 export function getMcpStatus() {
   return mcpStatus;
@@ -98,6 +131,8 @@ function describeActivity(name, input = {}) {
   const file = (p) => (p ? path.basename(String(p)) : '');
   if (String(name).startsWith('mcp__canva__')) return `Canva: ${String(name).slice(12).replace(/[-_]/g, ' ')}`;
   if (String(name).startsWith('mcp__figma__')) return `Figma: ${String(name).slice(12).replace(/[-_]/g, ' ')}`;
+  const dm = String(name).match(/^mcp__(law|dart|kosis)__(.+)$/);
+  if (dm) return `${DATA_LABEL[dm[1]]} 조회: ${dm[2].replace(/[-_]/g, ' ')}`;
   switch (name) {
     case 'WebSearch':
       return `웹 검색: ${short(input.query)}`;
@@ -190,6 +225,7 @@ export async function ask({
         settingSources: [],
         ...(effort ? { effort } : {}),
         ...(mcpServers && tools.length ? { mcpServers } : {}),
+        ...(mcpServers && tools.length && Object.values(mcpServers).some((x) => x.command) ? { env: { ...process.env, MCP_TIMEOUT: '120000' } } : {}),
         abortController,
         ...(resume ? { resume } : {}),
       },
