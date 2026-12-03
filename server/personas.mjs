@@ -3,6 +3,7 @@
 // - 사용자가 만든 팀원: personas/custom/*.md
 // - 기본 팀원을 화면에서 바꾼 내용: personas/custom/_기본팀원_변경.json (이름·말투·모델·관점·능력·숨김)
 // 파일 형식: 맨 위 --- 사이에 "키: 값" 줄, 그 아래는 팀원의 시스템 프롬프트.
+import { randomNick, randomAvatar } from './names.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS } from './paths.mjs';
@@ -65,6 +66,10 @@ function toMember(file, meta, body, { custom }) {
     tools: meta.tools || '',
     perspective: meta.perspective || '',
     extra: meta.extra || '',
+    nick: meta.nick || '',
+    bio: meta.bio || '',
+    style: meta.style || '',
+    avatar: meta.avatar || '',
     hidden: meta.hidden === 'true',
     capabilities: (meta.capabilities || '')
       .split(',')
@@ -99,7 +104,7 @@ export function loadPersonas({ includeHidden = false } = {}) {
     seen.add(m.id);
     const o = !m.custom ? overrides[m.id] : null;
     if (o) {
-      for (const k of ['name', 'role', 'tone', 'model', 'color', 'perspective', 'extra']) if (o[k] !== undefined && o[k] !== '') m[k] = o[k];
+      for (const k of ['name', 'role', 'tone', 'model', 'color', 'perspective', 'extra', 'nick', 'bio', 'style', 'avatar']) if (o[k] !== undefined && o[k] !== '') m[k] = o[k];
       if (Array.isArray(o.capabilities)) m.capabilities = o.capabilities.filter((c) => CAPS.includes(c));
       if (o.hidden) m.hidden = true;
       m.changed = true;
@@ -162,11 +167,26 @@ function companyNote() {
   return `[우리 회사·사용자 정보 — 모든 결과물에 반영한다]\n${[...filled, memo].filter(Boolean).join('\n')}`;
 }
 
+// 팀원을 부르는 이름: "윤슬(디자이너)" — @멘션은 이름이나 역할 어느 쪽이든 된다
+export const callName = (m) => (m.nick ? `${m.nick}(${m.name})` : m.name);
+
+// 이 팀원이 어떤 사람인지 (이름·경력·일하는 방식). 역할 설명만으로는 '사람'이 되지 않는다.
+function identityNote(member) {
+  if (!member.nick && !member.bio && !member.style) return '';
+  const lines = ['[나는 어떤 사람인가]'];
+  if (member.nick) lines.push(`- 이름: ${member.nick}. 팀에서 맡은 역할: ${member.name}. 동료와 사용자는 "${member.nick}" 또는 "@${member.name}"으로 부른다.`);
+  if (member.bio) lines.push(`- 경력과 배경: ${member.bio}`);
+  if (member.style) lines.push(`- 일하는 방식: ${member.style}`);
+  lines.push('- 이 설정은 네 관점과 판단 기준이다. 경력에 맞는 전문가답게 스스로 판단하고, 판단한 이유를 말한다. 다만 실제로 겪지 않은 일을 사실처럼 지어내지 않는다.');
+  lines.push('- 동료를 언급할 때는 이름으로 부른다 (예: "윤슬 님 시안에서…"). 일을 부탁할 때 @멘션은 이름이나 역할 어느 쪽을 써도 된다.');
+  return lines.join('\n');
+}
+
 export function buildSystemPrompt(member, { stageNote } = {}) {
   const team = loadPersonas();
-  const names = team.map((m) => m.name).join(', ');
+  const names = team.map(callName).join(', ');
   const common = loadCommonRules().replace(/\(팀원:[^)]*\)/, `(팀원: ${names})`);
-  const parts = [common, todayLine(), member.prompt];
+  const parts = [common, todayLine(), member.prompt, identityNote(member)];
   if (member.perspective) parts.push(`[이 팀원의 관점]\n${member.perspective}\n같은 역할의 다른 팀원이 있어도 이 관점을 분명히 드러낸다. 다른 의견이 있으면 근거와 함께 말한다.`);
   if (member.extra && !member.custom) parts.push(`[사용자가 덧붙인 지시]\n${member.extra}`);
   if (FACT_ROLES.has(member.base) || FACT_ROLES.has(member.id)) parts.push(FACT_RULES);
@@ -212,6 +232,14 @@ function cleanInput(input, { requireName = true } = {}) {
   if (input.extra !== undefined) out.extra = String(input.extra || '').trim().slice(0, 3000);
   if (input.model !== undefined) out.model = MODELS.includes(input.model) ? input.model : 'sonnet';
   if (input.color !== undefined) out.color = /^#[0-9a-f]{6}$/i.test(input.color) ? input.color : '#64748B';
+  if (input.nick !== undefined) {
+    const nick = oneLine(input.nick, 16);
+    if (nick && /[@#,:()]/.test(nick)) throw httpError(400, '이름에는 @ # , : ( ) 를 쓸 수 없습니다.');
+    out.nick = nick;
+  }
+  if (input.bio !== undefined) out.bio = oneLine(input.bio, 300);
+  if (input.style !== undefined) out.style = oneLine(input.style, 300);
+  if (input.avatar !== undefined) out.avatar = /^[a-z]+=[\w-]+(;[a-z]+=[\w-]+)*$/i.test(String(input.avatar || '')) ? String(input.avatar).slice(0, 200) : '';
   if (input.capabilities !== undefined) out.capabilities = (Array.isArray(input.capabilities) ? input.capabilities : []).filter((c) => CAPS.includes(c));
   return out;
 }
@@ -219,6 +247,12 @@ function cleanInput(input, { requireName = true } = {}) {
 function assertUniqueName(name, exceptId) {
   const taken = loadPersonas({ includeHidden: true }).some((m) => m.id !== exceptId && m.name.replace(/\s/g, '') === name.replace(/\s/g, ''));
   if (taken) throw httpError(409, `"${name}" 이름의 팀원이 이미 있습니다. 다른 이름을 지어 주세요.`);
+}
+
+function assertUniqueNick(nick, exceptId) {
+  const key = (x) => String(x || '').replace(/\s/g, '').toLowerCase();
+  const taken = loadPersonas({ includeHidden: true }).some((m) => m.id !== exceptId && (key(m.nick) === key(nick) || key(m.name) === key(nick)));
+  if (taken) throw httpError(409, `"${nick}" 이름은 다른 팀원이 쓰고 있습니다.`);
 }
 
 function writeCustomFile(m) {
@@ -233,6 +267,10 @@ function writeCustomFile(m) {
     `color: ${m.color || '#64748B'}`,
     `tone: ${m.tone || '업무용 존댓말'}`,
     `perspective: ${oneLine(m.perspective, 400)}`,
+    `nick: ${oneLine(m.nick, 16)}`,
+    `bio: ${oneLine(m.bio, 300)}`,
+    `style: ${oneLine(m.style, 300)}`,
+    `avatar: ${m.avatar || ''}`,
     `capabilities: ${(m.capabilities || []).join(', ')}`,
     '---',
   ].join('\n');
@@ -252,6 +290,7 @@ function customPrompt({ name, role, base, extra }) {
 export function createPersona(input = {}) {
   const v = cleanInput(input);
   assertUniqueName(v.name);
+  if (v.nick) assertUniqueNick(v.nick);
   const base = oneLine(input.base, 40) || 'custom';
   const tpl = readDir(PATHS.personas, false).find((t) => t.id === base);
   const id = `u-${Date.now().toString(36)}`;
@@ -264,6 +303,10 @@ export function createPersona(input = {}) {
     color: v.color || '#64748B',
     tone: v.tone || tpl?.tone || '업무용 존댓말',
     perspective: v.perspective || '',
+    nick: v.nick || randomNick(loadPersonas({ includeHidden: true }).map((x) => x.nick)),
+    bio: v.bio || '',
+    style: v.style || '',
+    avatar: v.avatar || randomAvatar(),
     capabilities: v.capabilities || tpl?.capabilities || ['web', 'files'],
   };
   m.prompt = customPrompt({ name: m.name, role: m.role, base, extra: v.extra || '' });
@@ -277,6 +320,7 @@ export function updatePersona(id, input = {}) {
   if (!cur) throw httpError(404, '팀원을 찾을 수 없습니다.');
   const v = cleanInput(input, { requireName: false });
   if (v.name) assertUniqueName(v.name, id);
+  if (v.nick) assertUniqueNick(v.nick, id);
   if (cur.custom) {
     const next = { ...cur, ...v };
     if (v.name || v.role !== undefined || v.extra !== undefined) {

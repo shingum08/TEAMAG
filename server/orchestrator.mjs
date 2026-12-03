@@ -13,7 +13,8 @@ import { PATHS } from './paths.mjs';
 import { designSeedNote } from './designSeed.mjs';
 import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
-import { loadPersonas, buildSystemPrompt } from './personas.mjs';
+import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
+import { designKind } from './designKind.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
@@ -104,7 +105,7 @@ export function findMentions(text, roomMembers) {
   const found = [];
   const candidates = [];
   for (const m of roomMembers) {
-    const aliases = new Set([m.name, m.name.replace(/[\s·]/g, ''), m.id]);
+    const aliases = new Set([m.name, m.name.replace(/[\s·]/g, ''), m.id, m.nick, m.nick && m.nick.replace(/\s/g, '')]);
     for (const a of aliases) if (a) candidates.push({ m, a });
   }
   candidates.sort((x, y) => y.a.length - x.a.length);
@@ -173,7 +174,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
   if (caps.includes('files')) can.push('방 폴더에 파일 만들기·수정');
   if (caps.includes('code')) can.push(getPrefs().autoApprove ? '명령 실행' : '명령 실행(사용자 승인 후)');
   if (caps.includes('shot') && !caps.includes('code')) can.push('화면 캡처');
-  const others = roomMembers.filter((m) => m.id !== member.id).map((m) => m.name);
+  const others = roomMembers.filter((m) => m.id !== member.id).map(callName);
   const lines = [
     '[지금 있는 곳]',
     `- 방: "${room.name}" (${room.kind === 'dm' ? '사용자와 1:1 대화방' : '단체방'})`,
@@ -228,7 +229,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
       '[단체방 협업 규칙]',
       `- 이 방의 다른 팀원: ${others.join(', ') || '없음'}. 방에 없는 팀원은 부를 수 없다.`,
       '- 이 방은 팀 회의실이다. 사용자는 최종 보고만 읽는다. 팀원끼리 주고받는 말은 회의 기록으로 접혀 보인다.',
-      '- 다른 팀원의 의견·자료가 필요하면 답변에 "@이름"과 필요한 것을 구체적으로 쓴다. 여러 명을 부르면 동시에 답한다.',
+      '- 다른 팀원의 의견·자료가 필요하면 답변에 "@이름"(또는 @역할)과 필요한 것을 구체적으로 쓴다. 여러 명을 부르면 동시에 답한다. 동료는 이름으로 부른다.',
       '- 맡긴 일의 결과는 모두 모이면 자동으로 너에게 다시 전달된다. 기다리지 말고 지금 답을 마쳐라.',
       '- 사용량을 아끼기 위해 꼭 필요할 때만 부른다. 혼자 할 수 있는 일은 직접 한다. 다른 팀원이 이미 한 말은 반복하지 않는다.',
       '- 너에게 일을 맡긴 팀원을 다시 @멘션할 필요는 없다. 결과는 자동으로 전달된다.',
@@ -236,6 +237,16 @@ function roomNote(room, member, roomMembers, opts = {}) {
     if (member.id === LEADER_ID) {
       lines.push(
         '- 너는 팀장이다. 이 팀의 중심이다. 요청을 깊이 이해하고, 무엇을 만들지·누가 만들지·어떤 수준으로 만들지 설계한다.',
+        '- [요청 해석 — 팀원을 부르기 전에] 결과물을 만드는 요청(디자인·화면·기획·개선·문서·캠페인 등)이면, 사용자가 세부 지시를 하지 않아도 전문가 팀장으로서 먼저 판단한다. 답변 맨 앞에 짧은 "브리프"(10줄 이내)를 쓴다:',
+        '  ① 목적: 이 결과물이 누구를 위해 무엇을 이루려는가 (회사 정보·프로젝트 설명·대화·현재 결과물에서 찾고, 없으면 합리적으로 추론해 밝힌다)',
+        '  ② 진짜 문제: 표면 요청 뒤에서 목적을 가로막는 것 2~3개. 기존 화면·문서가 있으면 직접 열어 보고 찾는다 (겉모습보다 구조·흐름·표현 방식의 문제를 먼저).',
+        '  ③ 성공 기준: 사용자가 보고 "이거다" 할 조건 3개',
+        '  ④ 판단 원칙: 이 일에 맞는 전문 기준. 예) 매일 쓰는 앱·도구 화면이면 사용성 먼저, 강조색 1개 + 상태색, 실제 콘텐츠가 주인공 / 포스터·홍보물이면 컨셉 연출·표현 글자·풍부한 팔레트',
+        '  ⑤ 하지 않을 것',
+        '  팀원에게는 이 브리프를 그대로 붙여 맡긴다. 디자인을 맡길 때는 지시 첫 줄에 [제품 UI] 또는 [홍보물]을 적는다.',
+        '- 사용자에게 세부 지시를 요구하지 않는다. "어떻게 바꿀까요?" 대신 "이렇게 판단했고 이렇게 진행합니다"라고 말한다. 사용자만 정할 수 있는 것(브랜드 취향, 예산, 일정, 좋은 안 여러 개 중 선택)만 묻는다.',
+        '- "개선"을 맡길 때는 색·글꼴만이 아니라 구조·흐름·정보를 보여 주는 방식까지 보라고 지시한다. 결과물이 기존과 색만 다르면 반려하고 다시 맡긴다.',
+        `- TEAM AG(이 프로그램) 자체의 화면·기능 개선 요청이면 ${path.join(LIBRARY_DIR, 'product', 'TEAM_AG_제품목표.md')} 를 먼저 읽고 브리프의 기준으로 삼는다. 이 문서는 디자이너에게도 읽으라고 지시한다.`,
         '- 새 요청에는 팀원들이 먼저 "토픽 공유"로 짧은 판단을 남긴다. 판단은 모두가 하지만, 실제 결과물을 낼 팀원은 네가 정한다. 혼자 답할 수 있으면 아무도 부르지 않는다.',
         '- 일을 맡길 때는 @멘션으로 대상·목적·완료 기준을 구체적으로 쓴다.',
         gradeGuide(),
@@ -254,7 +265,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
       const designers = roomMembers.filter(isDesigner);
       if (designers.length >= 2 && jamSize() >= 2) {
         lines.push(
-          `- 이 방의 디자이너: ${designers.map((m) => `${m.name}(${m.perspective || m.role})`).join(', ')}. 디자인 시안이 결과의 핵심이고 방향이 아직 열려 있으면(새 화면·랜딩·PPT·카드뉴스·브랜딩 등) 디자이너 2~${Math.min(jamSize(), designers.length)}명을 함께 @멘션하라. 그러면 "디자인 잼"이 진행된다: ${getPrefs().designJamMode === 'bakeoff' ? '각자 다른 방향의 시안 1개 → 서로의 캡처를 보고 비평 → 대표 디자이너가 좋은 점을 모아 최종_ 시안으로 통합' : '브리프 정렬 → 방향 스펙 비교 → 하나의 시안을 디자이너들이 구역을 나눠 라운드마다 돌아가며 고침'}. 결과는 자동으로 너에게 돌아온다. 디자이너에게 줄 지시에는 대상·목적·꼭 들어갈 내용·참고 파일을 구체적으로 쓴다.`,
+          `- 이 방의 디자이너: ${designers.map((m) => `${callName(m)} — ${m.perspective || m.role}`).join(' / ')}. 디자인 시안이 결과의 핵심이고 방향이 아직 열려 있으면(새 화면·랜딩·PPT·카드뉴스·브랜딩 등) 디자이너 2~${Math.min(jamSize(), designers.length)}명을 함께 @멘션하라. 그러면 "디자인 잼"이 진행된다: ${getPrefs().designJamMode === 'bakeoff' ? '각자 다른 방향의 시안 1개 → 서로의 캡처를 보고 비평 → 대표 디자이너가 좋은 점을 모아 최종_ 시안으로 통합' : '브리프 정렬 → 방향 스펙 비교 → 하나의 시안을 디자이너들이 구역을 나눠 라운드마다 돌아가며 고침'}. 결과는 자동으로 너에게 돌아온다. 디자이너에게 줄 지시에는 대상·목적·꼭 들어갈 내용·참고 파일을 구체적으로 쓴다.`,
           '- 작은 수정, 이미 방향이 정해진 작업, 리뷰만 필요한 일은 디자이너 1명만 부른다 (디자인 잼은 사용량이 2~3배 든다).',
         );
       }
@@ -900,6 +911,14 @@ export function pickJamDesigners(designers, leadId = null) {
   return [lead, ...rest];
 }
 
+const UI_JAM_NOTE = [
+  '[이번 작업은 제품 UI다 — 홍보물 규칙(표현 글자·5~7색 팔레트·컨셉 소품)을 쓰지 않는다]',
+  `- 먼저 ${path.join(LIBRARY_DIR, 'design', '제품UI_원칙.md')} 를 읽는다. 브리프에 제품 목표 문서가 있으면 그것도 읽는다.`,
+  '- 다른 디자이너와 "정보 구조·레이아웃 원형"이 달라야 한다. 색만 다른 시안은 실패다.',
+  '- 편리함: 목적을 이루는 흐름을 짧게, 지금 상태(누가 무엇을 하는 중인지)가 보이게, 실제 콘텐츠가 주인공.',
+  '- 예쁨: 강조색 1개 + 상태색, 중립색 단계, 글자 크기 4~5단계, 8px 간격 체계, 일관된 모서리·그림자, 아바타·빈 상태·작은 움직임 같은 디테일.',
+].join('\n');
+
 export function jamThreadNote(roomId, threadId, text) {
   const msg = db.addMessage({ roomId, authorKind: 'system', text, threadId, meta: threadId ? { internal: true, jam: true } : { jam: true } });
   broadcast('message', msg);
@@ -907,7 +926,8 @@ export function jamThreadNote(roomId, threadId, text) {
 }
 
 // brief: 무엇을 디자인할지 (사용자 요청·팀장 지시·과제 설명). finalInternal: 통합 결과를 스레드에 둘지 (팀장이 이어서 보고할 때)
-export async function runDesignJam(roomId, { designers, brief, chain, finalInternal = false, finalPhase = null }) {
+export async function runDesignJam(roomId, { designers, brief, chain, finalInternal = false, finalPhase = null, kind = designKind(brief) }) {
+  const isUI = kind === 'ui';
   const room = db.getRoom(roomId);
   if (!room || !designers?.length) return { ok: false, text: '', files: [] };
   const base = ensureRoomDir(room);
@@ -918,7 +938,7 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
   jamThreadNote(
     roomId,
     chain.threadId,
-    `디자인 잼 시작: ${designers.map((m) => m.name).join(', ')} — 각자 다른 방향의 시안 1개 → 서로 비평 → 최종 통합은 ${lead.name} 담당입니다.`,
+    `디자인 잼 시작: ${designers.map(callName).join(', ')} — 각자 다른 방향의 시안 1개 → 서로 비평 → 최종 통합은 ${callName(lead)} 담당입니다.`,
   );
   const common = { internal: true, noTranscript: true, fresh: true, noSession: true, chain };
 
@@ -931,15 +951,18 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
   const directionText = (x) =>
     [
       '[디자인 잼 1단계 — 너의 시안 1개]',
-      `함께하는 디자이너: ${designers.map((m) => `${m.name}${m.id === x.m.id ? '(나)' : ''} — ${m.perspective || m.role}`).join(' / ')}`,
+      `함께하는 디자이너: ${designers.map((m) => `${callName(m)}${m.id === x.m.id ? ' — 나' : ''} — ${m.perspective || m.role}`).join(' / ')}`,
       '모두 같은 브리프로 동시에 작업한다. 너는 네 관점과 무작위 디자인 시드를 따라, 다른 사람과 확실히 다른 방향(레이아웃 원형·색·글꼴 분위기)으로 간다.',
       '',
       '[브리프]',
       brief,
       '',
+      ...(isUI ? [UI_JAM_NOTE, ''] : []),
       '[할 일 — 이번에는 시안 1개만. 주 시안+대안 3개를 만들지 않는다]',
       `1. 필요하면 브리프에 나온 기존 화면·첨부만 빠르게 본다 (캡처는 최대 1장).`,
-      `2. 시안 HTML 1개를 ${x.html} 에 만든다. 웹이면 첫 화면 + 핵심 섹션 2~3개, PPT·카드뉴스면 대표 장면 3~4장. 맨 위 주석에 방향 이름·팔레트(HEX)·글꼴·참고한 트렌드를 적는다.`,
+      isUI
+        ? `2. 시안 HTML 1개를 ${x.html} 에 만든다. 실제처럼 동작하는 핵심 화면 2~3개(예: 메인 + 상세/목록 + 빈 상태)를 실제 데이터로 채운다. 맨 위 주석에 방향 이름·정보 구조(무엇을 어디에 왜)·강조색·글꼴을 적는다.`
+        : `2. 시안 HTML 1개를 ${x.html} 에 만든다. 웹이면 첫 화면 + 핵심 섹션 2~3개, PPT·카드뉴스면 대표 장면 3~4장. 맨 위 주석에 방향 이름·팔레트(HEX)·글꼴·참고한 트렌드를 적는다.`,
       `3. node "${SHOT_SCRIPT}" "${x.html}" ${x.shot} 1440 2400 로 캡처해 Read로 보고, 깨진 곳만 고친다 (다시 캡처는 1번까지).`,
       '4. 답변 5줄 이내: 방향 이름, 핵심 의도, 다른 시안과 다른 점, 스스로 아쉬운 점 1개.',
     ].join('\n');
@@ -965,9 +988,11 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
           brief.length > 1500 ? `${brief.slice(0, 1500)}…` : brief,
           '',
           '아래 시안들의 캡처(PNG, 없으면 HTML)를 Read로 직접 열어 보고 비평한다. 네 시안은 평가하지 않는다.',
-          ...others.map((o) => `- ${o.m.name}: ${look(o)} (설명: ${o.reply.replace(/\s+/g, ' ').slice(0, 300)})`),
+          ...others.map((o) => `- ${callName(o.m)}: ${look(o)} (설명: ${o.reply.replace(/\s+/g, ' ').slice(0, 300)})`),
           '',
-          '시안마다: 점수 5개(첫인상·위계 / 가독성·대비 / 브리프 적합 / 개성(AI 티가 안 나는가) / 완성도, 각 1~5), 가져갈 점 1개, 고칠 점 1개.',
+          isUI
+            ? '시안마다 두 관점으로 본다. [편리한가] 목적을 이루는 흐름이 짧은가, 정보가 찾기 쉬운가, 상태가 보이는가 (1~5) / [예쁜가] 정돈·위계·리듬·디테일이 "쓰고 싶다"는 느낌을 주는가 (1~5). 그리고 브리프 적합(1~5), 가져갈 점 1개, 고칠 점 1개. 기존 화면과 색만 다르면 "색만 바뀜"이라고 분명히 적는다.'
+            : '시안마다: 점수 5개(첫인상·위계 / 가독성·대비 / 브리프 적합 / 개성(AI 티가 안 나는가) / 완성도, 각 1~5), 가져갈 점 1개, 고칠 점 1개.',
           '마지막 줄: "[추천] 이름 — 이유 한 줄" (최종 뼈대로 쓸 시안. 네 시안이 더 낫다고 생각하면 네 이름을 써도 된다).',
           '전체 15줄 이내. 칭찬만 하지 말고 구체적으로.',
         ].join('\n');
@@ -988,7 +1013,7 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
     brief,
     '',
     '만들어진 시안:',
-    ...ok.map((x) => `- ${x.m.name}: ${x.html} / 캡처 ${look(x)}\n  설명: ${x.reply.replace(/\s+/g, ' ').slice(0, 400)}`),
+    ...ok.map((x) => `- ${callName(x.m)}: ${x.html} / 캡처 ${look(x)}\n  설명: ${x.reply.replace(/\s+/g, ' ').slice(0, 400)}`),
     '',
     critiques.length ? '서로의 비평:' : '(비평 없음)',
     ...critiques.map((c) => `--- ${c.name}\n${c.text.slice(0, 1500)}`),
@@ -996,6 +1021,7 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
     '[할 일]',
     '1. 점수와 [추천]을 보고 가장 강한 시안 하나를 뼈대로 고른다 (내 시안이 아니어도 된다). 다수결이 아니라 브리프 적합과 완성도로 판단한다.',
     '2. 다른 시안에서 확실히 좋은 점 1~2개만 옮긴다. 이것저것 섞어 평균값 디자인을 만들지 않는다. 비평에서 나온 고칠 점은 반영한다.',
+    ...(isUI ? ['   제품 UI다: [편리한가]와 [예쁜가]를 둘 다 지킨다. 기존 화면 대비 구조·흐름·정보 표현에서 바뀐 점 3개 이상을 답변에 적는다.'] : []),
     `3. ${finalHtml} 1개로 완성한다 (웹이면 전체 페이지, PPT·카드뉴스면 전 장면). 다른 시안 파일은 고치지 말고 대안으로 둔다.`,
     `4. PC 1440과 모바일 390으로 캡처해 직접 보고 고친다. 마지막 PC 캡처를 ${finalShot} 로 저장한다.`,
     '5. 답변 8줄 이내: 무엇을 뼈대로 골랐고 왜, 다른 시안에서 무엇을 가져왔는지, 반영한 비평, 대안 파일 이름.',
@@ -1024,6 +1050,11 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
 
 // 디자인 잼 방식 고르기: 함께 만들기(relay)가 실패하면 각자 시안(bake-off)으로 자동 전환한다.
 export async function runDesignTeam(roomId, opts) {
+  // 제품 UI는 '각자 시안 → 편리/예쁨 비평 → 통합'으로 간다 (함께 만들기는 랜딩·홍보물 구역에 맞춰져 있다)
+  if (designKind(opts.brief) === 'ui') {
+    console.log(`[디자인 잼] ${roomId} 제품 UI → 각자 시안 방식`);
+    return runDesignJam(roomId, { ...opts, kind: 'ui' });
+  }
   const mode = getPrefs().designJamMode === 'bakeoff' ? 'bakeoff' : 'relay';
   if (mode === 'bakeoff') {
     console.log(`[디자인 잼] ${roomId} 각자 시안 방식`);

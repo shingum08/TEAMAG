@@ -17,6 +17,7 @@ import * as db from './db.mjs';
 import * as orch from './orchestrator.mjs';
 import * as projects from './projects.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
+import { randomProfile } from './names.mjs';
 import { chooseDesign, cancelDesignChoices } from './designRelay.mjs';
 import { addClient, broadcast } from './events.mjs';
 import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
@@ -157,6 +158,7 @@ const WEB_FILES = {
   '/index.html': 'index.html',
   '/app.js': 'app.js',
   '/app.css': 'app.css',
+  '/avatar.js': 'avatar.js',
   '/favicon.ico': 'teamag.ico',
   '/icon.svg': 'icon.svg',
   '/manifest.webmanifest': 'manifest.webmanifest',
@@ -229,6 +231,7 @@ async function route(req, res) {
     if (WEB_FILES[pathname]) return serveWeb(res, WEB_FILES[pathname]);
     if (pathname === '/api/events') return addClient(req, res);
     if (pathname === '/api/company') return sendJson(res, 200, { text: readCompany() });
+    if (pathname === '/api/random-profile') return sendJson(res, 200, randomProfile(loadPersonas({ includeHidden: true }).flatMap((m) => [m.nick, m.name])));
     if (pathname === '/api/bootstrap') {
       return sendJson(res, 200, {
         members: membersPayload(),

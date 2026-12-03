@@ -36,7 +36,7 @@ export function parseGrades(text, members) {
   const out = new Map();
   const body = String(text || '');
   for (const m of members) {
-    const aliases = [...new Set([m.name, m.name.replace(/[\s·]/g, ''), m.id])].filter(Boolean).sort((a, b) => b.length - a.length);
+    const aliases = [...new Set([m.name, m.name.replace(/[\s·]/g, ''), m.id, m.nick, m.nick && m.nick.replace(/\s/g, '')])].filter(Boolean).sort((a, b) => b.length - a.length);
     for (const a of aliases) {
       const re = new RegExp(`@${escapeRegex(a)}\\s*[\\[(]\\s*(haiku|sonnet|opus|fable)\\s*(?:[/,·]\\s*(low|medium|high|xhigh|max))?\\s*[\\])]`, 'i');
       const hit = body.match(re);

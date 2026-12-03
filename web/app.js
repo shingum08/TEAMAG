@@ -72,7 +72,29 @@
     if (memberOrRoom === 'me') return `<div class="avatar me ${cls}">나</div>`;
     if (memberOrRoom.kind === 'group') return `<div class="avatar group ${cls}">${esc(memberOrRoom.name.charAt(0))}</div>`;
     if (memberOrRoom.kind === 'dm') return avatarHtml(state.byId[memberOrRoom.memberIds[0]], cls);
-    return `<div class="avatar ${cls}" style="--c:${esc(memberOrRoom.color)}">${esc(memberOrRoom.name.charAt(0))}</div>`;
+    const m = memberOrRoom;
+    if (window.TeamAvatar && (m.id || m.nick)) {
+      const tight = /\b(xs|sm)\b/.test(cls);
+      return `<div class="avatar face ${cls}" style="--c:${esc(m.color || '#64748B')}" title="${esc(dn(m))}${m.nick ? ` · ${esc(m.name)}` : ''}">${window.TeamAvatar.svg(m, { tight })}</div>`;
+    }
+    return `<div class="avatar ${cls}" style="--c:${esc(m.color || '#64748B')}">${esc(String(m.name || '?').charAt(0))}</div>`;
+  }
+  // 팀원을 부르는 이름: 닉네임이 있으면 닉네임, 없으면 역할 이름
+  function dn(m) {
+    return (m && (m.nick || m.name)) || '';
+  }
+  // "윤슬 · 디자이너" 처럼 이름과 역할을 함께
+  function whoLabel(m) {
+    if (!m) return '';
+    return m.nick ? `<b>${esc(m.nick)}</b><span class="role-tag">${esc(m.name)}</span>` : `<b>${esc(m.name)}</b>`;
+  }
+  // 방 이름: 1:1 방은 팀원 이름으로
+  function roomTitle(r) {
+    if (r && r.kind === 'dm') {
+      const m = state.byId[r.memberIds[0]];
+      if (m?.nick) return `${m.nick} · ${m.name}`;
+    }
+    return r?.name || '';
   }
 
   async function api(path, opts = {}) {
@@ -101,7 +123,7 @@
   let mentionRe = null;
   function buildMentionRe() {
     const names = state.members
-      .flatMap((m) => [m.name, m.name.replace(/[\s·]/g, '')])
+      .flatMap((m) => [m.name, m.name.replace(/[\s·]/g, ''), m.nick])
       .filter(Boolean)
       .sort((a, b) => b.length - a.length)
       .map((n) => esc(n).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -398,7 +420,7 @@
     return `<div class="room-row">${del}<button class="room-item ${r.id === state.currentRoomId && state.view === 'chat' ? 'active' : ''}" data-room="${esc(r.id)}" type="button">
       ${avatarHtml(r)}
       <div class="info">
-        <div class="row1"><span class="name">${esc(r.name)}</span>${r.kind === 'group' ? `<span class="time">${r.memberIds.length}명</span>` : ''}
+        <div class="row1"><span class="name">${esc(roomTitle(r))}</span>${r.kind === 'group' ? `<span class="time">${r.memberIds.length}명</span>` : ''}
           ${r.lastMessage ? `<span class="time">${esc(timeText(r.lastMessage.createdAt, true))}</span>` : ''}</div>
         <div class="row2"><span class="preview">${esc(previewText(r))}</span>
           ${pending ? '<span class="badge" title="승인 대기" style="background:#F59E0B">!</span>' : ''}
@@ -411,7 +433,7 @@
   function renderRoomList() {
     const q = state.search.trim().toLowerCase();
     const match = (r) =>
-      !q || r.name.toLowerCase().includes(q) || roomMembers(r).some((m) => m.name.toLowerCase().includes(q) || m.role.toLowerCase().includes(q));
+      !q || r.name.toLowerCase().includes(q) || roomMembers(r).some((m) => m.name.toLowerCase().includes(q) || (m.nick || '').toLowerCase().includes(q) || m.role.toLowerCase().includes(q));
     const groups = state.rooms.filter((r) => r.kind === 'group' && match(r));
     const order = (a, b) => (b.pinned - a.pinned) || ((b.lastMessage?.id || 0) - (a.lastMessage?.id || 0));
     groups.sort(order);
@@ -530,7 +552,7 @@
     if (state.view === 'team') {
       const hidden = (state.allMembers || []).filter((m) => m.hidden);
       main.innerHTML = `<div class="room-head team-head"><button class="icon-btn back-btn" data-back type="button" aria-label="뒤로">‹</button>
-        <div class="title"><h2>팀원 <span class="count">${state.members.length}</span></h2><div class="sub">역할과 관점이 다른 AI 팀원들. 같은 역할도 관점을 달리해 여러 명 둘 수 있어요.</div></div>
+        <div class="title"><h2>팀원 <span class="count">${state.members.length}</span></h2><div class="sub">경력과 일하는 방식이 다른 AI 동료들. 이름이나 역할로 @멘션해 부를 수 있어요.</div></div>
         <div class="head-actions"><button class="btn primary" data-persona-new type="button">＋ 팀원 추가</button></div></div>
         <div class="team-scroll"><div class="member-grid">
           <button class="mcard add-card" data-persona-new type="button"><span class="plus">＋</span><b>새 팀원 만들기</b>
@@ -538,7 +560,7 @@
           ${state.members.map(memberCardHtml).join('')}
         </div>
         ${hidden.length ? `<h3 class="hidden-title">숨긴 팀원 · ${hidden.length}</h3><div class="member-grid">${hidden.map((m) => `<article class="mcard dim" style="--c:${esc(m.color)}">
-          <div class="mcard-top">${avatarHtml(m, 'xl')}<div class="mcard-title"><h4>${esc(m.name)}</h4><p>${esc(m.role)}</p></div></div>
+          <div class="mcard-top">${avatarHtml(m, 'xl')}<div class="mcard-title"><h4>${esc(dn(m))}</h4><p>${esc(m.nick ? `${m.name} · ${m.role}` : m.role)}</p></div></div>
           <div class="mcard-foot"><button class="btn small soft" data-persona-show="${esc(m.id)}" type="button">다시 보이기</button></div></article>`).join('')}</div>` : ''}</div>`;
       return;
     }
@@ -561,7 +583,7 @@
         <div class="mention-pop hidden" id="mentionPop"></div>
         <div class="composer-box">
           <div class="att-row" id="attRow"></div>
-          <textarea id="input" rows="1" placeholder="${r.kind === 'group' ? '메시지 입력 · @로 팀원 호출 (멘션이 없으면 팀장이 받습니다)' : `${esc(r.name)}에게 메시지 보내기`}"></textarea>
+          <textarea id="input" rows="1" placeholder="${r.kind === 'group' ? '메시지 입력 · @로 팀원 호출 (멘션이 없으면 팀장이 받습니다)' : `${esc(dn(state.byId[r.memberIds[0]]) || r.name)}에게 메시지 보내기`}"></textarea>
           <div class="tools">
             <input type="file" id="fileInput" multiple hidden>
             <button class="icon-btn" id="attachBtn" type="button" title="파일 첨부 (끌어다 놓기, Ctrl+V도 됩니다)">
@@ -597,20 +619,22 @@
   };
   function memberCardHtml(m) {
     const k = modelKey(m.model);
-    return `<article class="mcard" style="--c:${esc(m.color || '#64748B')}">
+    const busy = (state.jobs ? Object.values(state.jobs) : []).find((j) => j.memberId === m.id && ['running', 'queued'].includes(j.status));
+    return `<article class="mcard person" style="--c:${esc(m.color || '#64748B')}">
       <div class="mcard-top">
-        ${avatarHtml(m, 'xl')}
-        <div class="mcard-title"><h4>${esc(m.name)}</h4><p>${esc(m.role)}</p></div>
+        <div class="pa-wrap">${avatarHtml(m, 'xxl')}<i class="presence ${busy ? 'busy' : 'idle'}" title="${busy ? '작업 중' : '대기 중'}"></i></div>
+        <div class="mcard-title"><h4>${esc(dn(m))}</h4><p class="role-line">${esc(m.nick ? m.name : '')}${m.nick ? ' · ' : ''}${esc(m.role)}</p>
+          <p class="status-line">${busy ? `<span class="dot busy"></span>${esc(busy.activity?.[busy.activity.length - 1]?.text || '작업 중')}` : '<span class="dot"></span>대기 중'}</p></div>
         <span class="model-pill ${k}" title="모델">${MODEL_LABEL[k]}</span>
       </div>
-      ${m.perspective ? `<blockquote class="mcard-persp">${esc(m.perspective)}</blockquote>` : ''}
+      ${m.bio ? `<p class="mcard-bio">${esc(m.bio)}</p>` : m.perspective ? `<blockquote class="mcard-persp">${esc(m.perspective)}</blockquote>` : ''}
       <dl class="mcard-info">
-        <div><dt>말투</dt><dd>${esc(m.tone)}</dd></div>
+        ${m.style ? `<div><dt>일하는 방식</dt><dd>${esc(m.style)}</dd></div>` : `<div><dt>말투</dt><dd>${esc(m.tone)}</dd></div>`}
         <div><dt>할 수 있는 일</dt><dd class="cap-list">${(m.capabilities || []).map((c) => `<span class="cap-chip">${CAP_ICON[c] || ''}${CAP_LABEL[c] || esc(c)}</span>`).join('') || '<span class="muted">대화만</span>'}</dd></div>
       </dl>
       <div class="mcard-foot">
         <button class="btn small soft" data-open-dm="${esc(m.id)}" type="button">대화하기</button>
-        <button class="btn small ghost" data-persona-edit="${esc(m.id)}" type="button">편집</button>
+        <button class="btn small ghost" data-persona-edit="${esc(m.id)}" type="button">프로필 편집</button>
         <span class="spacer"></span>
         ${m.custom ? '<span class="origin-tag">내가 만든 팀원</span>' : m.changed ? '<span class="origin-tag">수정됨</span>' : ''}
       </div>
@@ -628,8 +652,8 @@
     head.innerHTML = `
       <button class="icon-btn back-btn" data-back type="button" aria-label="목록으로">‹</button>
       ${avatarHtml(r, 'lg')}
-      <div class="title"><h2>${esc(r.name)}</h2><div class="sub">${sub}</div></div>
-      ${r.kind === 'group' ? `<div class="stack" title="${esc(members.map((m) => m.name).join(', '))}">${members.slice(0, 6).map((m) => avatarHtml(m, 'sm')).join('')}${members.length > 6 ? `<div class="avatar sm group">+${members.length - 6}</div>` : ''}</div>` : ''}
+      <div class="title"><h2>${esc(roomTitle(r))}</h2><div class="sub">${sub}</div></div>
+      ${r.kind === 'group' ? `<div class="stack" title="${esc(members.map(dn).join(', '))}">${members.slice(0, 6).map((m) => avatarHtml(m, 'sm')).join('')}${members.length > 6 ? `<div class="avatar sm group">+${members.length - 6}</div>` : ''}</div>` : ''}
       <div class="tabs">
         <button class="tab ${state.tab === 'chat' ? 'active' : ''}" data-tab="chat" type="button">채팅</button>
         <button class="tab ${state.tab === 'files' ? 'active' : ''}" data-tab="files" type="button">파일</button>
@@ -740,7 +764,7 @@
     }
     const cont = sameAuthor && !dayLine;
     return `${dayLine}<div class="msg ${cont ? 'cont' : 'first'}">${avatarHtml(who)}<div class="body">
-      ${cont ? '' : `<div class="who"><b>${esc(who.name)}</b><span class="ai-badge">AI</span><time>${esc(timeText(m.createdAt))}</time></div>`}
+      ${cont ? '' : `<div class="who">${whoLabel(who)}<span class="ai-badge">AI</span><time>${esc(timeText(m.createdAt))}</time></div>`}
       <div class="bubble md">${md(cleanText(m.text))}</div>${filesHtml}
       ${threadChipHtml(m)}
       <div class="meta">${esc(metaBits.join(' · '))}${feedbackHtml(m)}</div></div></div>`;
@@ -903,7 +927,7 @@
       const m = state.byId[j.memberId];
       const last = j.activity[j.activity.length - 1]?.text;
       const label = j.status === 'queued' ? '차례를 기다리는 중' : j.waitingApproval ? '승인을 기다리는 중' : last || (j.reason === 'resume' ? '팀원 결과를 정리하는 중' : '생각하는 중');
-      return `<div class="work-row">${avatarHtml(m, 'xs')}<span class="act"><b>${esc(m?.name || j.memberName)}</b>이(가) ${esc(label)}${j.threadId ? ' <span class="muted">· 스레드</span>' : ''}</span>
+      return `<div class="work-row">${avatarHtml(m, 'xs')}<span class="act"><b>${esc(dn(m) || j.memberName)}</b>${m?.nick ? ` <span class="muted">${esc(m.name)}</span>` : ''} 님이 ${esc(label)}${j.threadId ? ' <span class="muted">· 스레드</span>' : ''}</span>
         <span class="dots"><i></i><i></i><i></i></span></div>`;
     }).join('');
     const box = $('messages');
@@ -977,7 +1001,7 @@
       <p class="muted small">모르는 항목은 비워 두면 기본값으로 진행합니다. 답이 구체적일수록 초안 품질이 올라갑니다.</p>
       <div class="kq-list">${groups.map((g) => {
         const m = memberOf(g.memberId);
-        return `<div class="kq-group"><div class="kq-who">${avatarHtml(m, 'sm')}<b>${esc(m.name)}</b><span class="muted">${esc(m.role)}</span></div>
+        return `<div class="kq-group"><div class="kq-who">${avatarHtml(m, 'sm')}${whoLabel(m)}<span class="muted">${esc(m.role)}</span></div>
           ${g.items.map((q) => `<div class="kq">
             <div class="kq-q">${esc(q.q)}</div>${q.why ? `<div class="kq-why">${esc(q.why)}</div>` : ''}
             ${q.options?.length ? `<div class="chips">${q.options.map((o) => `<button type="button" class="chip ${draft[q.id] === o ? 'on' : ''}" data-kq-opt="${esc(q.id)}" data-val="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
@@ -1005,7 +1029,7 @@
         const who = memberOf(m.memberId);
         const cur = draft[m.memberId] || m.model;
         return `<div class="model-row">
-          <div class="mr-who">${avatarHtml(who, 'sm')}<b>${esc(who.name)}</b></div>
+          <div class="mr-who">${avatarHtml(who, 'sm')}${whoLabel(who)}</div>
           <div class="mr-score"><span>난이도</span>${dotsMeter(m.difficulty)}<span>중요도</span>${dotsMeter(m.importance)}</div>
           <select data-model-for="${esc(m.memberId)}" aria-label="${esc(who.name)} 모델">${models.map((o) => `<option value="${esc(o.key)}" ${o.key === cur ? 'selected' : ''}>${esc(o.label)} · 사용량 ${esc(o.usage)}</option>`).join('')}</select>
           ${cur !== m.suggested ? '<span class="changed">직접 변경</span>' : ''}
@@ -1056,7 +1080,7 @@
       ${tasks.filter((t) => t.status === status).map((t) => {
         const m = memberOf(t.owner);
         return `<div class="board-card"><div class="bc-top"><span class="tid">${esc(t.id)}</span><b>${esc(t.title)}</b></div>
-          <div class="bc-who">${avatarHtml(m, 'sm')}${esc(m.name)}</div>
+          <div class="bc-who">${avatarHtml(m, 'sm')}${esc(dn(m))}</div>
           ${t.deliverable ? `<div class="muted small">결과물: ${esc(t.deliverable)}</div>` : ''}
           ${t.done ? `<div class="muted small">완료 기준: ${esc(t.done)}</div>` : ''}
           <button class="btn small" data-task-cycle="${esc(t.id)}" type="button">${status === 'done' ? '할 일로 되돌리기' : status === 'doing' ? '완료로' : '진행 중으로'}</button></div>`;
@@ -1067,7 +1091,7 @@
       <div class="muted small">목표: ${esc(p.goal)}</div>
       ${tasks.length ? `<h4>작업 보드</h4><div class="board">${col('todo')}${col('doing')}${col('done')}</div>
         <p class="muted small">팀원이 작업을 끝내면 답변에 [완료: T번호]를 적어 자동으로 옮겨집니다. 직접 옮겨도 됩니다.</p>` : ''}
-      ${p.models?.length ? `<h4>팀원별 모델${approved ? '' : ' (승인 전)'}</h4><div class="model-chips">${p.models.map((m) => `<span class="mchip">${avatarHtml(memberOf(m.memberId), 'sm')}${esc(memberOf(m.memberId).name)} <span class="tag ${esc(m.model)}">${esc(MODEL_LABEL[m.model] || m.model)}</span><span class="muted">난이도 ${m.difficulty} · 중요도 ${m.importance}</span></span>`).join('')}</div>` : ''}
+      ${p.models?.length ? `<h4>팀원별 모델${approved ? '' : ' (승인 전)'}</h4><div class="model-chips">${p.models.map((m) => `<span class="mchip">${avatarHtml(memberOf(m.memberId), 'sm')}${esc(dn(memberOf(m.memberId)))} <span class="tag ${esc(m.model)}">${esc(MODEL_LABEL[m.model] || m.model)}</span><span class="muted">난이도 ${m.difficulty} · 중요도 ${m.importance}</span></span>`).join('')}</div>` : ''}
       ${p.brief ? `<h4>프로젝트 브리프</h4><div class="md brief-box">${md(p.brief)}</div>` : ''}
       ${p.questions?.length ? `<details class="qa"><summary>킥오프 질문과 답변 · ${p.questions.length}개</summary>${p.questions.map((q) => `<div class="qa-row"><b>${esc(memberOf(q.memberId).name)}</b> ${esc(q.q)}<div class="muted">→ ${esc(p.answers?.[q.id] || (p.answers ? `(기본값) ${q.default || '팀장 판단'}` : '아직 답변 전'))}</div></div>`).join('')}</details>` : ''}
       ${p.history?.length ? `<details class="qa"><summary>지난 프로젝트 · ${p.history.length}개</summary>${p.history.slice().reverse().map((h) => `<div class="qa-row"><b>${esc(h.title)}</b> <span class="muted">${esc(PROJECT_STATUS[h.status] || h.status)}</span></div>`).join('')}</details>` : ''}`;
@@ -1231,7 +1255,7 @@
       const m = state.byId[j.memberId];
       const last = j.activity[j.activity.length - 1]?.text;
       const label = j.status === 'queued' ? '차례를 기다리는 중' : j.waitingApproval ? '승인을 기다리는 중' : last || '생각하는 중';
-      return `<div class="work-row">${avatarHtml(m, 'xs')}<span><b>${esc(m?.name || j.memberName)}</b>이(가) ${esc(label)}</span><span class="dots"><i></i><i></i><i></i></span></div>`;
+      return `<div class="work-row">${avatarHtml(m, 'xs')}<span><b>${esc(dn(m) || j.memberName)}</b> 님이 ${esc(label)}</span><span class="dots"><i></i><i></i><i></i></span></div>`;
     }).join('');
   }
   async function sendThread() {
@@ -1260,19 +1284,38 @@
     const caps = [['web', '웹 검색·읽기'], ['files', '파일 만들기'], ['shot', '화면 캡처 (디자인 확인)'], ['code', '명령 실행 (개발·PC 작업)']];
     let base = cur ? cur.base : 'designer';
     const v = cur || {};
+    let av = v.avatar || (window.TeamAvatar ? window.TeamAvatar.random() : '');
+    let nick = v.nick || '';
+    const keep = () => {
+      // 다시 그리기 전에 입력한 값을 보존
+      const g = (id) => $(id)?.value;
+      if ($('pNick')) { nick = g('pNick').trim(); v.bio = g('pBio'); v.style = g('pStyle'); }
+    };
     const render = () => {
       const tpl = tpls.find((t) => t.id === base);
       const pick = (k, d) => (cur ? cur[k] : tpl ? tpl[k] : d);
       const capsNow = cur ? cur.capabilities : tpl ? tpl.capabilities : ['web', 'files'];
       const color = cur ? cur.color : PERSONA_COLORS[(state.members.length + 1) % PERSONA_COLORS.length];
       root.innerHTML = `<div class="modal-bg" data-close-modal><div class="modal persona-modal" role="dialog" aria-modal="true">
-        <h3>${cur ? `${esc(cur.name)} 편집` : '팀원 추가'}</h3>
+        <h3>${cur ? `${esc(dn(cur))} 프로필 편집` : '팀원 추가'}</h3>
         ${cur ? '' : `<label class="field" for="pBase">역할 틀</label>
           <select id="pBase">${tpls.map((t) => `<option value="${esc(t.id)}" ${t.id === base ? 'selected' : ''}>${esc(t.name)} — ${esc(t.role)}</option>`).join('')}
             <option value="custom" ${base === 'custom' ? 'selected' : ''}>기타 — 원하는 역할을 직접 만들기</option></select>
           <p class="note">역할 틀을 고르면 그 역할의 일하는 방식(정확성 규칙 포함)을 물려받고, 이름과 관점만 다르게 만들 수 있어요.</p>`}
+        <div class="pf-person">
+          <div class="pf-face">${avatarHtml({ id: v.id || 'new', avatar: av, color: cur ? cur.color : PERSONA_COLORS[(state.members.length + 1) % PERSONA_COLORS.length] }, 'xxl')}
+            <button class="btn small soft" data-reroll-face type="button">얼굴 다시 뽑기</button></div>
+          <div class="pf-person-fields">
+            <label class="field" for="pNick">이름 <span class="muted">(동료로 부르는 이름)</span></label>
+            <div class="pf-inline"><input id="pNick" maxlength="16" value="${esc(nick)}" placeholder="예: 윤슬, Mia, 야근요정"><button class="btn small soft" data-reroll-nick type="button">랜덤</button></div>
+            <label class="field" for="pBio">경력과 배경</label>
+            <textarea id="pBio" rows="2" maxlength="300" placeholder="예: SaaS 제품 디자이너로 7년, 협업 툴 화면을 설계했다.">${esc(v.bio || '')}</textarea>
+            <label class="field" for="pStyle">일하는 방식</label>
+            <textarea id="pStyle" rows="2" maxlength="300" placeholder="예: 문제부터 찾고, 구조를 잡은 뒤 비주얼을 입힌다.">${esc(v.style || '')}</textarea>
+          </div>
+        </div>
         <div class="pf-row">
-          <div><label class="field" for="pName">이름 (멘션할 때 쓰는 이름)</label><input id="pName" maxlength="20" value="${esc(v.name || '')}" placeholder="${base === 'designer' ? '예: 미니멀 디자이너' : '예: 그로스 마케터'}"></div>
+          <div><label class="field" for="pName">역할 이름 <span class="muted">(@멘션에도 쓰여요)</span></label><input id="pName" maxlength="20" value="${esc(v.name || '')}" placeholder="${base === 'designer' ? '예: 미니멀 디자이너' : '예: 그로스 마케터'}"></div>
           <div><label class="field" for="pModel">모델</label><select id="pModel">${models.map(([k, l]) => `<option value="${k}" ${modelKey(pick('model', 'sonnet')) === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         </div>
         <label class="field" for="pRole">역할 한 줄</label><input id="pRole" maxlength="80" value="${esc(pick('role', ''))}" placeholder="예: 앱 화면 UX 리서치와 사용성 평가">
@@ -1292,7 +1335,7 @@
           <button class="btn" data-close-modal type="button">취소</button><button class="btn primary" data-persona-save type="button">${cur ? '저장' : '팀원 만들기'}</button>
         </div></div></div>`;
       const sel = $('pBase');
-      if (sel) sel.onchange = () => { base = sel.value; render(); };
+      if (sel) sel.onchange = () => { keep(); base = sel.value; render(); };
     };
     render();
     root.onclick = async (e) => {
@@ -1305,6 +1348,16 @@
         return done(() => post(`/api/personas/${encodeURIComponent(cur.id)}/delete`));
       }
       if (e.target.closest('[data-persona-reset]')) return done(() => post(`/api/personas/${encodeURIComponent(cur.id)}/reset`));
+      if (e.target.closest('[data-reroll-face]')) {
+        av = window.TeamAvatar.random();
+        const face = root.querySelector('.pf-face .avatar');
+        if (face) face.outerHTML = avatarHtml({ id: v.id || 'new', avatar: av, color: root.querySelector('input[name="pColor"]:checked')?.value || v.color }, 'xxl');
+        return;
+      }
+      if (e.target.closest('[data-reroll-nick]')) {
+        try { const r = await api('/api/random-profile'); $('pNick').value = r.nick || ''; } catch (err) { toast(err.message); }
+        return;
+      }
       if (e.target.closest('[data-persona-save]')) {
         const body = {
           name: $('pName').value.trim(),
@@ -1315,6 +1368,10 @@
           extra: $('pExtra').value.trim(),
           color: root.querySelector('input[name="pColor"]:checked')?.value,
           capabilities: [...root.querySelectorAll('[data-cap]')].filter((c) => c.checked).map((c) => c.dataset.cap),
+          nick: $('pNick').value.trim(),
+          bio: $('pBio').value.trim(),
+          style: $('pStyle').value.trim(),
+          avatar: av,
         };
         if (!body.name) { toast('이름을 적어 주세요.'); return; }
         if (!cur) body.base = base;
@@ -1446,7 +1503,7 @@
     mentionState = { start: before.length - m[2].length - 1, items, index: Math.min(mentionState?.index || 0, items.length - 1) };
     const pop = $('mentionPop');
     pop.innerHTML = items.map((x, i) => `<div class="mention-item ${i === mentionState.index ? 'active' : ''}" data-pick="${i}">
-      ${avatarHtml(x, 'sm')}<div style="min-width:0"><b>${esc(x.name)}</b><div class="r">${esc(x.role)}</div></div></div>`).join('');
+      ${avatarHtml(x, 'sm')}<div style="min-width:0"><b>${esc(dn(x))}</b><div class="r">${esc(x.nick ? `${x.name} · ${x.role}` : x.role)}</div></div></div>`).join('');
     pop.classList.remove('hidden');
   }
 
@@ -1550,7 +1607,7 @@
           <label class="field">참여 팀원 · ${selected.size}명 <a href="#" data-all style="margin-left:8px">전체</a> <a href="#" data-none style="margin-left:6px">팀장만</a></label>
           <div class="pick-grid">${state.members.map((m) => `<label class="pick ${selected.has(m.id) ? 'on' : ''}">
               <input type="checkbox" data-pick-member="${esc(m.id)}" ${selected.has(m.id) ? 'checked' : ''}>
-              ${avatarHtml(m, 'sm')}<span><b>${esc(m.name)}</b><div class="r">${esc(MODEL_LABEL[modelKey(m.model)])}</div></span></label>`).join('')}</div>
+              ${avatarHtml(m, 'sm')}<span><b>${esc(dn(m))}</b><div class="r">${esc(m.nick ? `${m.name} · ` : '')}${esc(MODEL_LABEL[modelKey(m.model)])}</div></span></label>`).join('')}</div>
           <p class="note">팀장이 있으면 멘션 없이 보낸 메시지를 팀장이 받아 필요한 팀원에게 나눠 맡깁니다. 팀원이 많을수록 사용량이 늘 수 있습니다.</p>
           <div class="actions">
             ${existing && existing.id !== 'team-all' ? '<button class="btn danger left" data-delete-room type="button">방 삭제</button>' : ''}

@@ -627,3 +627,32 @@ details.process { margin: 4px 0 18px; }
 .company-dlg .row { display: flex; justify-content: flex-end; gap: 8px; }
 .company-dlg button { padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; font: inherit; }
 .company-dlg button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* ---------- 사람 아바타 (일러스트) ---------- */
+.avatar.face { background: transparent; overflow: hidden; padding: 0; box-shadow: inset 0 0 0 1px rgba(16,24,40,.06); }
+.avatar.face svg { width: 100%; height: 100%; display: block; }
+.avatar.xl.face { box-shadow: 0 6px 14px -8px var(--c, #64748B); }
+.avatar.xxl { width: 64px; height: 64px; border-radius: 20px; }
+.role-tag { font-size: 11.5px; font-weight: 600; color: var(--muted); margin-left: 6px; }
+.who .role-tag { margin-left: 5px; }
+.kq-who .role-tag, .mr-who .role-tag { margin-left: 4px; }
+
+/* 팀원 카드: 동료 프로필 */
+.mcard.person .mcard-top { align-items: center; }
+.pa-wrap { position: relative; flex: none; }
+.presence { position: absolute; right: -2px; bottom: -2px; width: 14px; height: 14px; border-radius: 50%; border: 2.5px solid #fff; background: #C3C8D4; }
+.presence.busy { background: #22C55E; }
+.mcard.person .role-line { -webkit-line-clamp: 1; }
+.status-line { margin-top: 3px !important; font-size: 12px !important; color: var(--faint) !important; display: flex !important; align-items: center; gap: 6px; }
+.status-line .dot { width: 6px; height: 6px; border-radius: 50%; background: #C3C8D4; flex: none; }
+.status-line .dot.busy { background: #22C55E; box-shadow: 0 0 0 3px rgba(34,197,94,.18); }
+.mcard-bio { margin: 0; font-size: 13.5px; line-height: 1.6; color: #283044; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* 프로필 편집 */
+.pf-person { display: grid; grid-template-columns: 96px 1fr; gap: 16px; align-items: start; margin-bottom: 6px; }
+.pf-face { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 22px; }
+.pf-face .avatar.xxl { width: 84px; height: 84px; border-radius: 24px; }
+.pf-face .btn { white-space: nowrap; font-size: 12px; }
+.pf-inline { display: flex; gap: 6px; }
+.pf-inline input { flex: 1; }
+@media (max-width: 560px) { .pf-person { grid-template-columns: 1fr; } .pf-face { flex-direction: row; padding-top: 0; } }
