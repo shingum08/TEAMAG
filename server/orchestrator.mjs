@@ -15,6 +15,8 @@ import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
 import { designKind } from './designKind.mjs';
+import { fieldOf, qualityCheck } from './craft.mjs';
+import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
@@ -482,6 +484,32 @@ function afterReturned(chain, delegator, triggerId, waitedFor) {
     });
 }
 
+// ---------- 품질 검사 보조 ----------
+const REVISE_MAX_TURNS = 10;
+const SOURCE_TOOLS = /^(WebSearch|WebFetch|mcp__(kosis|dart|law)__)/;
+const SOURCE_CAP = 600 * 1024;
+function collectSource(job, base, text, name, input) {
+  if (!text) return;
+  const fromUpload = name === 'Read' && input?.file_path && path.resolve(base, input.file_path).startsWith(path.join(base, UPLOADS_DIR));
+  if (!SOURCE_TOOLS.test(name || '') && !fromUpload) return;
+  job.sources = job.sources || [];
+  job.sourceBytes = (job.sourceBytes || 0) + text.length;
+  if (job.sourceBytes <= SOURCE_CAP) job.sources.push(String(text));
+}
+// 품질 검사에 넣을 결과물 본문: 답변 + 글로 된 결과 파일 (HTML은 글자만)
+function deliverableText(base, replyText, files) {
+  const parts = [String(replyText || '')];
+  for (const f of files.values()) {
+    if (!/\.(md|txt|csv|html?|json)$/i.test(f.path)) continue;
+    try {
+      let t = fs.readFileSync(path.join(base, f.path), 'utf8');
+      if (/\.html?$/i.test(f.path)) t = t.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<\/(p|div|li|tr|h\d|br)>/gi, '\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ');
+      parts.push(`\n[파일: ${f.path}]\n${t.slice(0, 40000)}`);
+    } catch {}
+  }
+  return parts.join('\n');
+}
+
 async function runJob(job) {
   const chain = job.chain;
   const room = db.getRoom(job.roomId);
@@ -542,6 +570,8 @@ async function runJob(job) {
         }
         emitJob(job);
       },
+      // 숫자 검증용: 이 작업에서 실제로 조회한 자료 원문을 모은다 (웹·통계·공시·법령, 사용자가 올린 자료)
+      ...(fieldOf(member)?.numbers ? { onToolResult: (t, name, input) => collectSource(job, base, t, name, input) } : {}),
       memberId: member.id,
       memberName: member.name,
       resume: o.fresh ? undefined : sessionId || undefined,
@@ -573,6 +603,27 @@ async function runJob(job) {
     }
   };
 
+  // 품질 검사에서 크게 빠진 것이 나오면 같은 세션을 이어 한 번만 고치게 한다
+  const revise = async (first, note) => {
+    job.activity.push({ at: new Date().toISOString(), text: '품질 검사 결과를 반영해 보완 중' });
+    emitJob(job);
+    const sess = first.reply.sessionId;
+    const saved = { instruction: job.instruction, opts: job.opts };
+    job.instruction = note;
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, continueTurns: REVISE_MAX_TURNS };
+    try {
+      if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
+      const second = await attempt(Boolean(sess));
+      for (const k of Object.keys(second.reply.usage)) second.reply.usage[k] += first.reply.usage[k] || 0;
+      second.reply.toolCalls += first.reply.toolCalls;
+      if (!String(second.reply.text || '').trim()) second.reply.text = first.reply.text;
+      return second;
+    } finally {
+      job.instruction = saved.instruction;
+      job.opts = saved.opts;
+    }
+  };
+
   let outcome;
   try {
     try {
@@ -590,7 +641,7 @@ async function runJob(job) {
       }
     }
     if (outcome.reply.incomplete && !job.controller.signal.aborted) outcome = await finishUp(outcome);
-    const { reply, latestId } = outcome;
+    let { reply, latestId } = outcome;
     if (reply.incomplete) reply.text = `${reply.text || ''}\n\n(작업 단계 한도에 닿아 일부만 마쳤습니다. 만든 파일은 방 폴더에 있습니다. "이어서 해줘"라고 하면 계속합니다.)`.trim();
 
     // 결과 파일: 직접 쓴 파일 + (명령 실행 권한이 있으면) 그동안 새로 생긴 파일
@@ -609,6 +660,54 @@ async function runJob(job) {
     for (const key of [...files.keys()]) if (key.startsWith(`${WORK_DIR}/`) || key.startsWith(`${UPLOADS_DIR}/`)) files.delete(key);
     for (const f of job.opts.extraFiles || []) if (!files.has(f.path)) files.set(f.path, f);
 
+    // 분야별 품질 검사 (리서치·기획·마케팅·콘텐츠·BM): 점검표 + 숫자 검증 → 크게 빠지면 한 번 보완
+    const field = fieldOf(member);
+    let quality = null;
+    if (
+      field && getPrefs().qualityGate !== false && !job.opts.phase && !job.opts.noGate && !chain.stopped && !job.controller.signal.aborted &&
+      (files.size || (job.reason === 'delegated' && String(outcome.reply.text || '').length > 700)) &&
+      !findMentions(outcome.reply.text || '', roomMembers).some((m) => m.id !== member.id && m.id !== job.delegatorId)
+    ) {
+      try {
+        const trig = job.triggerId ? db.getMessage(job.triggerId) : null;
+        const brief = [trig?.text ? `[맡긴 사람의 지시]\n${String(trig.text).slice(0, 2500)}` : '', instructionFor(job, people).slice(0, 1500)].filter(Boolean).join('\n\n');
+        const check = async () => {
+          const content = deliverableText(base, outcome.reply.text, files);
+          const nums = field.numbers ? verifyNumbers(content, job.sources || []) : null;
+          job.activity.push({ at: new Date().toISOString(), text: '결과물 품질 검사 중' });
+          emitJob(job);
+          const qc = await qualityCheck({ member, brief, content, numbers: numberLine(nums), signal: job.controller.signal });
+          return { nums, qc };
+        };
+        let { nums, qc } = await check();
+        let revised = false;
+        if ((!qc.pass || needsNumberFix(nums)) && !job.controller.signal.aborted) {
+          const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
+          if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
+          if (needsNumberFix(nums)) {
+            lines.push('', '조회한 자료에서 찾을 수 없는 숫자:', ...nums.unverified.slice(0, 8).map((n) => `- ${n.raw} — "${n.line}"`));
+            lines.push('각 숫자마다: 출처를 다시 확인해 출처에 적힌 그대로 고치고 출처를 붙이거나 / 직접 계산·추정한 값이면 같은 줄에 "추정" 또는 "계산"과 계산식을 붙이거나 / 확인할 수 없으면 빼거나 "확인 필요"로 표시한다.');
+          }
+          lines.push('', '결과 파일이 있으면 Edit로 해당 부분만 고친다 (전체를 새로 쓰지 않는다). 답변은 고친 뒤의 최종 결과를 처음 답처럼 다시 쓰되, 맨 끝에 "보완한 점:"을 1~3줄 붙인다.');
+          outcome = await revise(outcome, lines.join('\n'));
+          revised = true;
+          for (const rel of written) {
+            const info = fileInfo(base, rel);
+            if (info && !info.path.startsWith(`${WORK_DIR}/`) && !info.path.startsWith(`${UPLOADS_DIR}/`)) files.set(info.path, info);
+          }
+          ({ nums, qc } = await check());
+        }
+        quality = { field: field.key, score: qc.score || '', pass: qc.pass, revised, numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null };
+        const foot = [`품질 점검: ${qc.pass ? '통과' : '일부 보완 필요'}${qc.score ? ` (점검표 ${qc.score})` : ''}${revised ? ' · 검사 후 1회 보완' : ''}`];
+        if (nums?.total) foot.push(numberLine(nums));
+        if (!qc.pass && qc.issues.length) foot.push(`남은 보완점: ${qc.issues.join(' / ')}`);
+        outcome.reply.text = `${String(outcome.reply.text || '').trim()}\n\n> ${foot.join('\n> ')}`;
+      } catch (err) {
+        console.warn('[품질 검사] 건너뜀:', err.message);
+      }
+    }
+
+    ({ reply, latestId } = outcome);
     const tokens = reply.usage.inputTokens + reply.usage.outputTokens;
     chain.calls = (chain.calls || 0) + 1;
     chain.tokens = (chain.tokens || 0) + tokens + (reply.usage.cacheCreationTokens || 0);
@@ -650,6 +749,7 @@ async function runJob(job) {
           ? { usage: { calls: chain.calls, tokens: chain.tokens, fiveStart: chain.fiveStart ?? null, fiveEnd: fiveHourPercent() } }
           : {}),
         ...(job.opts.phase ? { phase: job.opts.phase } : {}),
+        ...(quality ? { quality } : {}),
       },
     });
     // 이 팀원이 실제로 본 마지막 메시지까지만 '읽음'으로 둔다.

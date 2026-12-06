@@ -1,0 +1,116 @@
+// 분야별 품질 기준: 원칙 문서(library/craft) 연결, 두 관점 비평, 결과물 품질 검사.
+// 디자인이 좋아진 방식(원칙 문서 → 스스로 점검 → 두 관점 비평 → 고치기)을 다른 분야에도 적용한다.
+import fs from 'node:fs';
+import path from 'node:path';
+import { PATHS } from './paths.mjs';
+import { ask } from './claude.mjs';
+
+const LIB = path.join(PATHS.root || path.resolve(PATHS.personas, '..'), 'library', 'craft');
+
+// 역할(id 또는 base) → 분야
+const ROLE_FIELD = { researcher: 'research', market: 'research', strategist: 'plan', marketing: 'marketing', content: 'content', bm: 'bm' };
+export const FIELDS = {
+  research: { label: '리서치·시장조사', doc: '리서치_원칙.md', numbers: true },
+  plan: { label: '기획·전략', doc: '기획_원칙.md', numbers: false },
+  marketing: { label: '마케팅', doc: '마케팅_원칙.md', numbers: false },
+  content: { label: '콘텐츠', doc: '콘텐츠_원칙.md', numbers: false },
+  bm: { label: '상품·BM', doc: 'BM_원칙.md', numbers: true },
+};
+
+export function fieldOf(member) {
+  if (!member) return null;
+  const key = ROLE_FIELD[member.id] || ROLE_FIELD[member.base];
+  return key ? { key, ...FIELDS[key], path: path.join(LIB, FIELDS[key].doc) } : null;
+}
+
+const cache = new Map();
+function docText(field) {
+  try {
+    const st = fs.statSync(field.path);
+    const hit = cache.get(field.path);
+    if (hit && hit.mtime === st.mtimeMs) return hit.text;
+    const text = fs.readFileSync(field.path, 'utf8');
+    cache.set(field.path, { mtime: st.mtimeMs, text });
+    return text;
+  } catch {
+    return '';
+  }
+}
+function section(text, title) {
+  const i = text.indexOf(title);
+  if (i < 0) return '';
+  const rest = text.slice(i + title.length);
+  const end = rest.search(/\n## /);
+  return (end < 0 ? rest : rest.slice(0, end)).trim();
+}
+export function checklistOf(field) {
+  const sec = section(docText(field), '제출 전 점검표');
+  return sec.split('\n').map((l) => l.replace(/^\s*-\s*\[\s*\]\s*/, '').trim()).filter((l) => l && !l.startsWith('#'));
+}
+export function axesOf(field) {
+  const sec = section(docText(field), '비평할 때 두 관점');
+  return sec.split('\n').map((l) => l.replace(/^\s*-\s*/, '').replace(/\*\*/g, '').trim()).filter(Boolean);
+}
+
+// 시스템 프롬프트에 붙는 안내: 시작 전에 원칙 문서를 읽고, 제출 전에 점검한다
+export function craftNote(member) {
+  const f = fieldOf(member);
+  if (!f) return '';
+  const axes = axesOf(f).map((a) => a.split(' ')[0]).join(' · ');
+  return [
+    `[내 분야의 기준 — ${f.label}]`,
+    `- 결과물(보고서·기획서·카피·모델 등)을 만들기 전에 ${f.path} 를 Read로 읽고 그 기준과 골격을 따른다. 같은 대화에서 이미 읽었으면 다시 읽지 않는다.`,
+    '- 제출 전에 문서 끝의 "제출 전 점검표"로 스스로 확인하고, 답변 끝에 "자체 점검: 통과 n/n — 부족한 점 1줄"을 붙인다.',
+    `- 다른 팀원의 결과를 평가할 때는 두 관점으로 본다: ${axes}.`,
+    ...(f.numbers ? ['- 숫자는 원칙 문서의 "숫자 표기 규칙"대로 쓴다. 결과는 자동 숫자 검증을 거친다 (조회한 자료에 없는 숫자는 "미확인"으로 표시되고, 많으면 되돌아온다).'] : []),
+    '- 왜 그렇게 판단했는지 근거가 드러나게 쓴다. 일반론·교과서식 설명은 쓰지 않는다.',
+  ].join('\n');
+}
+
+// 비평 프롬프트에 넣을 두 관점 (같은 분야 협업·상호 코멘트)
+export function reviewAxesLine(member) {
+  const f = fieldOf(member);
+  if (!f) return '';
+  const axes = axesOf(f);
+  return axes.length ? `평가 관점 (${f.label}): ${axes.join(' / ')}` : '';
+}
+
+// 결과물 품질 검사 (Haiku, 도구 없이 내용만 보고). 통과하거나, 크게 빠진 것만 최대 3개.
+export async function qualityCheck({ member, brief, content, numbers, signal }) {
+  const f = fieldOf(member);
+  if (!f) return { pass: true, issues: [] };
+  const checklist = checklistOf(f);
+  const prompt = [
+    `[${f.label} 결과물 품질 검사 — 너는 깐깐한 선배 검토자다]`,
+    '아래 결과물이 맡은 일과 점검표를 채웠는지 본다. 사소한 문체는 지적하지 않는다. 결과물의 가치를 크게 떨어뜨리는 빠짐만 본다.',
+    '',
+    '[맡은 일 / 브리프]',
+    String(brief || '').slice(0, 2500),
+    '',
+    '[점검표]',
+    ...checklist.map((c, i) => `${i + 1}. ${c}`),
+    ...(numbers ? ['', `[자동 숫자 검증] ${numbers}`] : []),
+    '',
+    '[결과물]',
+    String(content || '').slice(0, 14000),
+    '',
+    '답 형식 (다른 말 없이):',
+    '판정: 통과 | 보완 필요',
+    '충족: n/전체',
+    '보완: (보완 필요일 때만, 결과물에서 무엇을 어떻게 고칠지 1줄씩 최대 3개)',
+  ].join('\n');
+  try {
+    const r = await ask({ systemPrompt: '너는 결과물 품질 검토자다. 짧고 구체적으로 답한다.', message: prompt, model: 'haiku', tools: [], maxTurns: 1, signal, memberId: member.id, memberName: `${member.name} 품질 검사` });
+    const text = String(r.text || '');
+    const pass = !/판정\s*[:：]\s*보완/.test(text);
+    const score = (text.match(/충족\s*[:：]\s*(\d+\s*\/\s*\d+)/) || [])[1]?.replace(/\s/g, '') || '';
+    const issues = (text.split(/보완\s*[:：]/)[1] || '')
+      .split('\n')
+      .map((l) => l.replace(/^\s*[-\d.)]+\s*/, '').trim())
+      .filter((l) => l && !/^없음/.test(l))
+      .slice(0, 3);
+    return { pass: pass || !issues.length, score, issues, usage: r.usage };
+  } catch (err) {
+    return { pass: true, issues: [], error: err.message };
+  }
+}

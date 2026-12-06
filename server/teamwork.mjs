@@ -5,6 +5,7 @@
 //     (디자이너는 designRelay.mjs의 "함께 만들기", 그 밖의 분야는 runClassTeam)
 //  4. 토픽 공유 — 모든 팀원이 요청을 보고 짧게 판단만 남긴다. 실제 결과물을 낼지는 팀장이 정한다
 //  5. 상호 코멘트 — 결과를 낸 팀원끼리 @멘션으로 짧은 댓글을 주고받고, 고칠 점은 결과물에 반영한다
+import { reviewAxesLine } from './craft.mjs';
 import * as db from './db.mjs';
 import { broadcast } from './events.mjs';
 import { getPrefs } from './prefs.mjs';
@@ -169,7 +170,8 @@ const P_REVIEW = `[같은 분야 협업 4단계 — 평가·피드백. 고치지
 {{result}}
 파일: {{files}}
 
-파일을 Read로 열어 보고, 댓글 형식으로 3줄 이내:
+{{axes}}
+파일을 Read로 열어 보고, 위 관점과 그 분야 원칙 문서의 점검표로 판단해 댓글 형식으로 3줄 이내:
 @{{lead}} 고칠 점: (구체적 위치와 이유, 1개)
 @{{lead}} 해 볼 것: (1개, 없으면 생략)
 고칠 것이 없으면 "@{{lead}} 고칠 점 없음".`;
@@ -248,7 +250,7 @@ export async function runClassTeam(roomId, { members, brief, chain, grades = new
   // 4. 평가·피드백 (댓글)
   const reviews = await Promise.all(
     helpers.map((h) =>
-      runTask(roomId, h.id, fill(P_REVIEW, { lead: lead.name, result: oneLine(made.text, 800), files: files.map((f) => f.path).join(', ') || '(파일 없음 — 답변 내용으로 평가)' }), {
+      runTask(roomId, h.id, fill(P_REVIEW, { axes: reviewAxesLine(lead), lead: lead.name, result: oneLine(made.text, 800), files: files.map((f) => f.path).join(', ') || '(파일 없음 — 답변 내용으로 평가)' }), {
         ...common, model: 'sonnet', effort: 'low', tools: ['Read'], maxTurns: 5,
       }),
     ),
@@ -307,7 +309,7 @@ export async function runCrossComments(roomId, { chain, results }) {
   if (!room || parts.length < 2 || !getPrefs().crossComments) return { comments: [], applied: [] };
   const roomMembers = room.memberIds.map((id) => all[id]).filter(Boolean);
   const common = { chain, internal: true, phase: 'comment', noTranscript: true, fresh: true, noSession: true, noDelegate: true };
-  const summary = (r) => `${r.name}: ${oneLine(r.text, 500)}${r.files?.length ? ` (파일: ${r.files.map((f) => f.path).join(', ')})` : ''}`;
+  const summary = (r) => `${r.name}: ${oneLine(r.text, 500)}${r.files?.length ? ` (파일: ${r.files.map((f) => f.path).join(', ')})` : ''}${reviewAxesLine(all[r.memberId]) ? `\n  └ ${reviewAxesLine(all[r.memberId])}` : ''}`;
   jamThreadNote(roomId, chain.threadId, `상호 코멘트: ${parts.map((p) => p.name).join(', ')} — 서로의 결과에 짧은 댓글을 남기고 반영합니다.`);
 
   const res = await Promise.all(

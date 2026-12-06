@@ -235,6 +235,7 @@ export async function ask({
     // 작업 단계 한도에 닿으면 SDK가 오류로 끝낼 수 있다 → 지금까지의 결과를 '미완료'로 돌려준다
     let maxHit = false;
     try {
+      const toolNames = new Map(); // tool_use id → 도구 이름 (결과가 어느 도구에서 왔는지)
       for await (const m of q) {
       if (m.type === 'system' && m.subtype === 'init') {
         init = m;
@@ -244,6 +245,7 @@ export async function ask({
           if (block.type === 'text') text += block.text;
           if (block.type === 'tool_use') {
             toolCalls += 1;
+            if (onToolResult) toolNames.set(block.id, { name: block.name, input: block.input });
             onActivity?.(describeActivity(block.name, block.input), { name: block.name, input: block.input });
           }
         }
@@ -252,7 +254,8 @@ export async function ask({
           if (block.type !== 'tool_result') continue;
           const c = block.content;
           const textOut = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x.text || '').join('\n') : '';
-          onToolResult(textOut);
+          const call = toolNames.get(block.tool_use_id) || {};
+          onToolResult(textOut, call.name || '', call.input || {});
         }
       } else if (m.type === 'rate_limit_event') {
         rateLimit = m.rate_limit_info ?? m;
