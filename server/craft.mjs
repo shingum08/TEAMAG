@@ -12,8 +12,8 @@ const ROLE_FIELD = { researcher: 'research', market: 'research', strategist: 'pl
 export const FIELDS = {
   research: { label: '리서치·시장조사', doc: '리서치_원칙.md', numbers: true },
   plan: { label: '기획·전략', doc: '기획_원칙.md', numbers: false },
-  marketing: { label: '마케팅', doc: '마케팅_원칙.md', numbers: false },
-  content: { label: '콘텐츠', doc: '콘텐츠_원칙.md', numbers: false },
+  marketing: { label: '마케팅', doc: '마케팅_원칙.md', numbers: false, panel: true },
+  content: { label: '콘텐츠', doc: '콘텐츠_원칙.md', numbers: false, panel: true },
   bm: { label: '상품·BM', doc: 'BM_원칙.md', numbers: true },
 };
 
@@ -89,7 +89,7 @@ export async function qualityCheck({ member, brief, content, numbers, signal }) 
     '',
     '[점검표]',
     ...checklist.map((c, i) => `${i + 1}. ${c}`),
-    ...(numbers ? ['', `[자동 숫자 검증] ${numbers}`] : []),
+    ...(numbers ? ['', `[자동 검사 결과] ${numbers}`] : []),
     '',
     '[결과물]',
     String(content || '').slice(0, 14000),
@@ -113,4 +113,71 @@ export async function qualityCheck({ member, brief, content, numbers, signal }) 
   } catch (err) {
     return { pass: true, issues: [], error: err.message };
   }
+}
+
+// ---------- 가상 고객 패널 (마케팅·콘텐츠) ----------
+// 실제 고객이 아니라, 브리프의 타깃을 바탕으로 만든 가상 고객 3명이 결과물을 보고 반응한다 (Haiku 1회).
+// 목적은 '미리 거르기': 첫 3초에 멈추는지, 무엇에 끌리고 왜 망설이는지.
+export async function customerPanel({ member, brief, content, signal }) {
+  const f = fieldOf(member);
+  if (!f?.panel) return null;
+  const prompt = [
+    `[가상 고객 패널 — ${f.label} 결과물 반응 보기]`,
+    '아래 브리프의 타깃에 해당하는 가상 고객 3명을 만든다. 나이·직업보다 "지금 어떤 상황이고 무엇이 고민인지"로 서로 다르게 만든다.',
+    '각 고객이 되어 결과물(카피·콘텐츠·캠페인)을 처음 본 것처럼 솔직하게 반응한다. 마케터가 듣기 좋은 말을 하지 않는다. 광고를 싫어하는 보통 사람처럼.',
+    '',
+    '[브리프]',
+    String(brief || '').slice(0, 2000),
+    '',
+    '[결과물]',
+    String(content || '').slice(0, 9000),
+    '',
+    '답 형식 (다른 말 없이, 고객마다 5줄):',
+    '고객1: (상황과 고민 한 줄)',
+    '멈춤: 예 | 아니오   (피드에서 첫 3초에 멈추는가)',
+    '끌리는 안: (결과물 안의 안 이름이나 문구 일부, 없으면 "없음")',
+    '망설임: (행동하지 않는 이유 한 줄)',
+    '의향: n/5   (클릭·가입·구매 의향)',
+    '고객2: …',
+    '고객3: …',
+    '요약: (공통으로 나온 망설임이나 개선점 한 줄)',
+  ].join('\n');
+  try {
+    const r = await ask({ systemPrompt: '너는 가상 고객 패널 진행자다. 고객의 솔직한 반응만 짧게 쓴다.', message: prompt, model: 'haiku', tools: [], maxTurns: 1, signal, memberId: member.id, memberName: `${member.name} 고객 패널` });
+    return parsePanel(String(r.text || ''));
+  } catch (err) {
+    return null;
+  }
+}
+
+export function parsePanel(text) {
+  const blocks = text.split(/\n(?=\s*고객\s*\d\s*[:：])/).filter((b) => /고객\s*\d/.test(b));
+  const people = blocks.map((b) => ({
+    who: (b.match(/고객\s*\d\s*[:：]\s*(.+)/) || [])[1]?.trim() || '',
+    stop: /멈춤\s*[:：]\s*예/.test(b),
+    pick: ((b.match(/끌리는\s*안\s*[:：]\s*(.+)/) || [])[1] || '').trim(),
+    doubt: ((b.match(/망설임\s*[:：]\s*(.+)/) || [])[1] || '').trim(),
+    intent: Number((b.match(/의향\s*[:：]\s*(\d(?:\.\d)?)\s*\/\s*5/) || [])[1] || NaN),
+  })).filter((p) => p.who);
+  if (!people.length) return null;
+  const valid = people.filter((p) => Number.isFinite(p.intent));
+  const avg = valid.length ? Math.round((valid.reduce((a, p) => a + p.intent, 0) / valid.length) * 10) / 10 : null;
+  const stops = people.filter((p) => p.stop).length;
+  const picks = new Map();
+  for (const p of people) {
+    const k = p.pick.replace(/["“”']/g, '').trim().slice(0, 20);
+    if (k && !/^없음/.test(k)) picks.set(k, (picks.get(k) || 0) + 1);
+  }
+  const top = [...picks.entries()].sort((a, b) => b[1] - a[1])[0] || null;
+  const summary = ((text.match(/요약\s*[:：]\s*(.+)/) || [])[1] || '').trim();
+  return { people, avg, stops, top, summary, weak: (avg !== null && avg < 3) || stops < Math.ceil(people.length / 2) };
+}
+
+export function panelLine(p) {
+  if (!p) return '';
+  const parts = [`멈춤 ${p.stops}/${p.people.length}`];
+  if (p.avg !== null) parts.push(`평균 의향 ${p.avg}/5`);
+  if (p.top && p.top[1] > 1) parts.push(`선호 ${p.top[0]} ${p.top[1]}/${p.people.length}`);
+  if (p.summary) parts.push(`망설임: ${p.summary.slice(0, 80)}`);
+  return `가상 고객 패널 (AI 시뮬레이션, 사전 거르기용): ${parts.join(' · ')}`;
 }

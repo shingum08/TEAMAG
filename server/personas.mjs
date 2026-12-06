@@ -183,11 +183,11 @@ function identityNote(member) {
   return lines.join('\n');
 }
 
-export function buildSystemPrompt(member, { stageNote } = {}) {
+export function buildSystemPrompt(member, { stageNote, noCraft = false } = {}) {
   const team = loadPersonas();
   const names = team.map(callName).join(', ');
   const common = loadCommonRules().replace(/\(팀원:[^)]*\)/, `(팀원: ${names})`);
-  const parts = [common, todayLine(), member.prompt, identityNote(member), craftNote(member)];
+  const parts = [common, todayLine(), member.prompt, identityNote(member), noCraft ? '' : craftNote(member)];
   if (member.perspective) parts.push(`[이 팀원의 관점]\n${member.perspective}\n같은 역할의 다른 팀원이 있어도 이 관점을 분명히 드러낸다. 다른 의견이 있으면 근거와 함께 말한다.`);
   if (member.extra && !member.custom) parts.push(`[사용자가 덧붙인 지시]\n${member.extra}`);
   if (FACT_ROLES.has(member.base) || FACT_ROLES.has(member.id)) parts.push(FACT_RULES);

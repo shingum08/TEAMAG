@@ -504,6 +504,7 @@
       <label class="pref" title="새 요청을 모든 팀원이 보고 한 줄 판단을 남깁니다(가벼운 모델). 실제 작업은 팀장이 정합니다."><input type="checkbox" data-pref="topicShare" ${s.prefs?.topicShare !== false ? 'checked' : ''}> 토픽 공유 (팀원 한 줄 판단)</label>
       <label class="pref" title="결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 결과물에 반영합니다."><input type="checkbox" data-pref="crossComments" ${s.prefs?.crossComments !== false ? 'checked' : ''}> 팀원 상호 코멘트</label>
       <label class="pref" title="리서치·기획·마케팅·콘텐츠·BM 결과물을 분야별 점검표로 검사하고, 숫자는 실제 조회한 자료와 대조합니다. 크게 빠진 게 있으면 한 번 고치게 합니다."><input type="checkbox" data-pref="qualityGate" ${s.prefs?.qualityGate !== false ? 'checked' : ''}> 결과물 품질 검사</label>
+      <label class="pref" title="마케팅·콘텐츠 결과물을 타깃 기반 가상 고객 3명에게 보여 주고 반응(멈춤·선호·망설임·의향)을 붙입니다. 실제 고객이 아닌 AI 시뮬레이션입니다."><input type="checkbox" data-pref="customerPanel" ${s.prefs?.customerPanel !== false ? 'checked' : ''}> 가상 고객 패널</label>
       <label class="pref" title="디자이너가 포스터·카드뉴스·배너 같은 그래픽을 Canva로 만듭니다. 처음 한 번 9_Canva_연결.bat으로 로그인해야 합니다."><input type="checkbox" data-pref="canva" ${s.prefs?.canva !== false ? 'checked' : ''}> Canva 사용 <span class="pref-sum">${canvaLabel(s.mcp?.canva, '9_Canva_연결.bat')}</span></label>
       <label class="pref" title="디자이너가 웹·앱 화면을 편집 가능한 Figma 원본으로 만듭니다. 처음 한 번 10_Figma_연결.bat으로 로그인해야 하고, Figma 유료 플랜이 필요합니다."><input type="checkbox" data-pref="figma" ${s.prefs?.figma !== false ? 'checked' : ''}> Figma 사용 <span class="pref-sum">${canvaLabel(s.mcp?.figma, '10_Figma_연결.bat')}</span></label>
       <div class="pref" title="법률·리서치·기획 팀원이 법제처·DART·KOSIS 원천 데이터를 직접 조회합니다. 11_데이터_연결.bat에서 키를 넣습니다.">공공 데이터 <span class="pref-sum">${dataLabel(s)}</span></div>
@@ -1428,7 +1429,7 @@
         await post('/api/prefs', { [key]: value });
         if (key === 'autoApprove') toast(value ? '명령 실행을 자동 승인합니다. 위험한 명령은 계속 막습니다.' : '명령 실행 전에 승인을 받습니다.');
         if (key.startsWith('design')) toast('다음 디자인 잼부터 적용됩니다.');
-        if (['leaderModel', 'leaderEffort', 'topicShare', 'crossComments', 'qualityGate', 'canva', 'figma'].includes(key)) toast('다음 요청부터 적용됩니다.');
+        if (['leaderModel', 'leaderEffort', 'topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma'].includes(key)) toast('다음 요청부터 적용됩니다.');
       } catch (err) { toast(err.message); }
       return;
     }

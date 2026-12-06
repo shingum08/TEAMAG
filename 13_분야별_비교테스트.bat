@@ -1,0 +1,21 @@
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+if not exist node_modules goto NOINSTALL
+echo 리서치·기획·마케팅 팀원에게 같은 과제를 두 방식으로 맡겨 비교합니다.
+echo   A. 이전 방식 (페르소나만)
+echo   B. 지금 방식 (원칙 문서 + 품질 검사 + 숫자 검증 + 가상 고객 패널)
+echo 심사위원이 어느 쪽이 새 방식인지 모르는 상태로 채점합니다.
+echo Sonnet 약 10회가 들어가 5시간 사용량을 조금 씁니다. 15~30분 걸릴 수 있습니다.
+echo (다섯 분야 전부 보려면 이 창 대신: node scripts\craft-bench.mjs --all)
+echo.
+pause
+node scripts\craft-bench.mjs
+echo.
+pause
+exit /b 0
+
+:NOINSTALL
+echo 아직 설치가 안 되었습니다. 2_설치.bat 을 먼저 실행하세요.
+pause
+exit /b 1
