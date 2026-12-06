@@ -15,7 +15,7 @@ import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
 import { designKind } from './designKind.mjs';
-import { fieldOf, qualityCheck, customerPanel, panelLine, stripSystemLines, needsRevision, tidyRevision } from './craft.mjs';
+import { fieldOf, qualityCheck, customerPanel, panelLine, panelFeedback, stripSystemLines, needsRevision, tidyRevision } from './craft.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -690,10 +690,7 @@ async function runJob(job) {
             lines.push('', '조회한 자료에서 찾을 수 없는 숫자:', ...nums.unverified.slice(0, 8).map((n) => `- ${n.raw} — "${n.line}"`));
             lines.push('각 숫자마다: 출처를 다시 확인해 출처에 적힌 그대로 고치고 출처를 붙이거나 / 직접 계산·추정한 값이면 같은 줄에 "추정" 또는 "계산"과 계산식을 붙이거나 / 확인할 수 없으면 빼거나 "확인 필요"로 표시한다.');
           }
-          if (panel?.weak) {
-            lines.push('', '가상 고객 3명의 반응이 약했다 (AI 시뮬레이션이지만 타깃 관점의 신호로 본다):', ...panel.people.map((p) => `- ${p.who} — 멈춤 ${p.stop ? '예' : '아니오'}, 의향 ${Number.isFinite(p.intent) ? p.intent : '?'}/5, 망설임: ${p.doubt}`));
-            lines.push('망설임을 없애는 방향으로 훅·약속·증거·행동 유도를 고친다. 안을 새로 늘리지 않는다.');
-          }
+          lines.push(...panelFeedback(panel));
           lines.push('', '결과 파일이 있으면 Edit로 해당 부분만 고친다 (전체를 새로 쓰지 않는다). 답변은 고친 뒤의 최종 결과를 처음 답처럼 다시 쓴다.', '보완 내역은 본문(특히 맨 앞)에 넣지 않고 제목에 "보완본·수정본"을 붙이지 않는다. 맨 끝에만 "보완한 점:" 1~3줄을 쓴다.');
           outcome = await revise(outcome, lines.join('\n'));
           outcome.reply.text = tidyRevision(outcome.reply.text);
@@ -704,7 +701,7 @@ async function runJob(job) {
           }
           ({ nums, qc, panel } = await check());
         }
-        quality = { field: field.key, score: qc.score || '', pass: qc.pass, revised, numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null, panel: panel ? { avg: panel.avg, stops: panel.stops, n: panel.people.length } : null };
+        quality = { field: field.key, score: qc.score || '', pass: qc.pass, revised, numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null, panel: panel ? { avg: panel.avg, overall: panel.overall, msgs: panel.perMsg?.length || 0, stops: panel.stops, n: panel.people.length } : null };
         const foot = [`품질 점검: ${qc.pass ? '통과' : '일부 보완 필요'}${qc.score ? ` (점검표 ${qc.score})` : ''}${revised ? ' · 검사 후 1회 보완' : ''}`];
         if (nums?.total) foot.push(numberLine(nums));
         if (panel) foot.push(panelLine(panel));

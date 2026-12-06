@@ -132,16 +132,25 @@ export async function qualityCheck({ member, brief, content, numbers, signal }) 
 
 // ---------- 가상 고객 패널 (마케팅·콘텐츠) ----------
 // 실제 고객이 아니라, 브리프의 타깃을 바탕으로 만든 가상 고객 3명이 결과물을 보고 반응한다 (Haiku 1회).
-// 목적은 '미리 거르기': 첫 3초에 멈추는지, 무엇에 끌리고 왜 망설이는지.
+// 목적은 '미리 거르기'. 예전에는 결과물 전체에 의향 점수 하나를 매겨서 무엇이든 2점 근처로 몰렸다.
+// 그래서 고객에게 보이는 메시지 안을 하나씩 꺼내, 기준이 정해진 1~5점 척도로 따로 매긴다.
+const PANEL_SCALE = [
+  '1 = 누구에게나 할 수 있는 말 (예: "건강한 습관, 지금 시작하세요")',
+  '2 = 대상은 맞지만 혜택이 흐릿하다',
+  '3 = 내 상황이 보이지만 믿거나 움직일 이유가 약하다',
+  '4 = 내 상황 + 구체적인 혜택(숫자·장면)이 보인다',
+  '5 = 4에 더해 지금 행동할 이유(증거·제안)까지 있다',
+];
 export async function customerPanel({ member, brief, content, signal }) {
   const f = fieldOf(member);
   if (!f?.panel) return null;
   const prompt = [
     `[가상 고객 패널 — ${f.label} 결과물 반응 보기]`,
-    '아래 브리프의 타깃에 해당하는 가상 고객 3명을 만든다. 나이·직업보다 "지금 어떤 상황이고 무엇이 고민인지"로 서로 다르게 만든다.',
-    '결과물 중 **고객에게 실제로 보이는 부분만** 본다: 광고 카피, 훅, 메시지 안, 콘텐츠 본문·장면. 예산·일정·지표·실험 계획 같은 내부 계획은 고객이 보지 않으므로 무시한다.',
-    '고객에게 보이는 문구가 전혀 없으면 다른 말 없이 "고객 문구 없음"이라고만 답한다.',
-    '각 고객이 되어 그 문구를 피드에서 처음 본 것처럼 솔직하게 반응한다. 광고에 무관심한 보통 사람의 눈으로, 좋으면 좋다고 하고 별로면 별로라고 한다.',
+    '1) 결과물에서 **고객에게 실제로 보이는 메시지 안**을 최대 4개 꺼낸다: 광고 카피, 훅, 메시지 안, 콘텐츠 첫 문장·장면. 예산·일정·지표·실험 계획 같은 내부 계획은 고객이 보지 않으므로 꺼내지 않는다. 같은 안의 변형은 하나로 본다.',
+    '   고객에게 보이는 문구가 전혀 없으면 다른 말 없이 "고객 문구 없음"이라고만 답한다.',
+    '2) 브리프의 타깃에 해당하는 가상 고객 3명을 만든다. 나이·직업보다 "지금 어떤 상황이고 무엇이 고민인지"로 서로 다르게 만든다.',
+    '3) 각 고객이 되어 안마다 아래 척도로 점수를 매긴다. 척도의 기준대로만 매기고, 안끼리 차이가 있으면 점수에도 차이를 둔다.',
+    ...PANEL_SCALE.map((l) => '   ' + l),
     '',
     '[브리프]',
     String(brief || '').slice(0, 2000),
@@ -149,18 +158,19 @@ export async function customerPanel({ member, brief, content, signal }) {
     '[결과물]',
     String(content || '').slice(0, 9000),
     '',
-    '답 형식 (다른 말 없이, 고객마다 5줄):',
+    '답 형식 (다른 말 없이):',
+    '안1: (문구 앞부분 30자 이내)',
+    '안2: …',
     '고객1: (상황과 고민 한 줄)',
-    '멈춤: 예 | 아니오   (피드에서 첫 3초에 멈추는가)',
-    '끌리는 안: (결과물 안의 안 이름이나 문구 일부, 없으면 "없음")',
-    '망설임: (행동하지 않는 이유 한 줄)',
-    '의향: n/5   (클릭·가입·구매 의향)',
+    '점수: 안1=n, 안2=n, …',
+    '멈춤: 안n | 없음   (피드에서 첫 3초에 멈추게 하는 안)',
+    '망설임: (그래도 행동하지 않는 이유 한 줄)',
     '고객2: …',
     '고객3: …',
-    '요약: (공통으로 나온 망설임이나 개선점 한 줄)',
+    '요약: (가장 약한 안을 고치려면 무엇이 필요한지 한 줄)',
   ].join('\n');
   try {
-    const r = await ask({ systemPrompt: '너는 가상 고객 패널 진행자다. 고객의 솔직한 반응만 짧게 쓴다.', message: prompt, model: 'haiku', tools: [], maxTurns: 1, signal, memberId: member.id, memberName: `${member.name} 고객 패널` });
+    const r = await ask({ systemPrompt: '너는 가상 고객 패널 진행자다. 정해진 척도로 안마다 점수를 매기고, 고객의 솔직한 반응만 짧게 쓴다.', message: prompt, model: 'haiku', tools: [], maxTurns: 1, signal, memberId: member.id, memberName: `${member.name} 고객 패널` });
     const t = String(r.text || '');
     if (/고객\s*문구\s*없음/.test(t) && !/고객\s*1\s*[:：]/.test(t)) return null;
     return parsePanel(t);
@@ -170,35 +180,73 @@ export async function customerPanel({ member, brief, content, signal }) {
 }
 
 export function parsePanel(text) {
-  const blocks = text.split(/\n(?=\s*고객\s*\d\s*[:：])/).filter((b) => /고객\s*\d/.test(b));
-  const people = blocks.map((b) => ({
-    who: (b.match(/고객\s*\d\s*[:：]\s*(.+)/) || [])[1]?.trim() || '',
-    stop: /멈춤\s*[:：]\s*예/.test(b),
-    pick: ((b.match(/끌리는\s*안\s*[:：]\s*(.+)/) || [])[1] || '').trim(),
-    doubt: ((b.match(/망설임\s*[:：]\s*(.+)/) || [])[1] || '').trim(),
-    intent: Number((b.match(/의향\s*[:：]\s*(\d(?:\.\d)?)\s*\/\s*5/) || [])[1] || NaN),
-  })).filter((p) => p.who);
+  const t = String(text || '');
+  // 메시지 안 목록 (고객 블록 앞부분)
+  const head = t.split(/\n(?=\s*고객\s*\d\s*[:：])/)[0] || '';
+  const msgs = new Map();
+  for (const m of head.matchAll(/^\s*안\s*(\d)\s*[:：]\s*(.+)$/gm)) msgs.set(m[1], m[2].replace(/["“”]/g, '').trim().slice(0, 30));
+  const blocks = t.split(/\n(?=\s*고객\s*\d\s*[:：])/).filter((b) => /^\s*고객\s*\d/.test(b));
+  const people = blocks.map((b) => {
+    const scores = {};
+    const line = (b.match(/점수\s*[:：]\s*(.+)/) || [])[1] || '';
+    for (const m of line.matchAll(/안\s*(\d)\s*[=:：]\s*(\d(?:\.\d)?)/g)) {
+      const v = Number(m[2]);
+      if (v >= 1 && v <= 5) scores[m[1]] = v;
+    }
+    const stopRaw = ((b.match(/멈춤\s*[:：]\s*(.+)/) || [])[1] || '').trim();
+    const stopId = (stopRaw.match(/안\s*(\d)/) || [])[1] || '';
+    const vals = Object.values(scores);
+    return {
+      who: (b.match(/고객\s*\d\s*[:：]\s*(.+)/) || [])[1]?.trim() || '',
+      scores,
+      stop: Boolean(stopId) || /^예/.test(stopRaw),
+      stopId,
+      pick: stopId ? (msgs.get(stopId) || `안${stopId}`) : '',
+      doubt: ((b.match(/망설임\s*[:：]\s*(.+)/) || [])[1] || '').trim(),
+      intent: vals.length ? Math.max(...vals) : NaN,
+    };
+  }).filter((p) => p.who);
   if (!people.length) return null;
-  const valid = people.filter((p) => Number.isFinite(p.intent));
-  const avg = valid.length ? Math.round((valid.reduce((a, p) => a + p.intent, 0) / valid.length) * 10) / 10 : null;
+  const r1 = (x) => Math.round(x * 10) / 10;
+  // 안별 평균
+  const ids = [...new Set([...msgs.keys(), ...people.flatMap((p) => Object.keys(p.scores))])].sort();
+  const perMsg = ids.map((id) => {
+    const v = people.map((p) => p.scores[id]).filter((x) => Number.isFinite(x));
+    return { id, text: msgs.get(id) || `안${id}`, avg: v.length ? r1(v.reduce((a, x) => a + x, 0) / v.length) : null };
+  }).filter((m) => m.avg !== null);
+  const best = perMsg.length ? perMsg.reduce((a, m) => (m.avg > a.avg ? m : a)) : null;
+  const worst = perMsg.length > 1 ? perMsg.reduce((a, m) => (m.avg < a.avg ? m : a)) : null;
+  const overall = perMsg.length ? r1(perMsg.reduce((a, m) => a + m.avg, 0) / perMsg.length) : null;
   const stops = people.filter((p) => p.stop).length;
   const picks = new Map();
-  for (const p of people) {
-    const k = p.pick.replace(/["“”']/g, '').trim().slice(0, 20);
-    if (k && !/^없음/.test(k)) picks.set(k, (picks.get(k) || 0) + 1);
-  }
+  for (const p of people) if (p.pick) picks.set(p.pick, (picks.get(p.pick) || 0) + 1);
   const top = [...picks.entries()].sort((a, b) => b[1] - a[1])[0] || null;
-  const summary = ((text.match(/요약\s*[:：]\s*(.+)/) || [])[1] || '').trim();
-  return { people, avg, stops, top, summary, weak: (avg !== null && avg < 3) || stops < Math.ceil(people.length / 2) };
+  const summary = ((t.match(/요약\s*[:：]\s*(.+)/) || [])[1] || '').trim();
+  // avg는 '가장 좋은 안'의 평균 — 결과물이 내놓은 최선의 메시지가 얼마나 통하는지
+  const avg = best ? best.avg : null;
+  return { people, perMsg, best, worst, overall, avg, stops, top, summary, weak: (avg !== null && avg < 3) || stops < Math.ceil(people.length / 2) };
 }
 
 export function panelLine(p) {
   if (!p) return '';
-  const parts = [`멈춤 ${p.stops}/${p.people.length}`];
-  if (p.avg !== null) parts.push(`평균 의향 ${p.avg}/5`);
-  if (p.top && p.top[1] > 1) parts.push(`선호 ${p.top[0]} ${p.top[1]}/${p.people.length}`);
-  if (p.summary) parts.push(`망설임: ${p.summary.slice(0, 80)}`);
+  const parts = [];
+  if (p.best) parts.push(`최고 안 "${p.best.text}" ${p.best.avg}/5`);
+  if (p.perMsg?.length > 1) parts.push(`안 ${p.perMsg.length}개 평균 ${p.overall}/5`);
+  parts.push(`멈춤 ${p.stops}/${p.people.length}`);
+  if (p.worst && p.best && p.worst.id !== p.best.id && p.best.avg - p.worst.avg >= 1) parts.push(`약한 안 "${p.worst.text}" ${p.worst.avg}/5`);
+  if (p.summary) parts.push(`보완: ${p.summary.slice(0, 80)}`);
   return `가상 고객 패널 (AI 시뮬레이션, 사전 거르기용): ${parts.join(' · ')}`;
+}
+
+// 보완 지시에 넣을 패널 피드백 (오케스트레이터·비교 테스트 공용)
+export function panelFeedback(p) {
+  if (!p?.weak) return [];
+  const out = ['', '가상 고객 3명의 반응이 약했다 (AI 시뮬레이션이지만 타깃 관점의 신호로 본다):'];
+  if (p.perMsg?.length) out.push('안별 점수(5점, 3명 평균): ' + p.perMsg.map((m) => `"${m.text}" ${m.avg}`).join(' / '));
+  out.push(...p.people.map((x) => `- ${x.who} — 멈춤 ${x.stopId ? '안' + x.stopId : '없음'}, 망설임: ${x.doubt}`));
+  if (p.summary) out.push(`패널 요약: ${p.summary}`);
+  out.push('척도 기준: 4점 = 타깃의 상황 + 구체적 혜택(숫자·장면), 5점 = 여기에 지금 행동할 이유(증거·제안). 가장 약한 안은 고치거나 빼고, 최고 안을 4점 이상으로 끌어올린다.');
+  return out;
 }
 
 // 팀원이 시스템 줄(숫자 검증·품질 점검·가상 고객 패널)을 직접 써 넣었으면 지운다 — 시스템이 실제 결과로 다시 붙인다

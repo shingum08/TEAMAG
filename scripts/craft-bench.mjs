@@ -9,7 +9,7 @@ import path from 'node:path';
 import { PATHS, ensureFolders } from '../server/paths.mjs';
 import { ask, dataMcp, getDataKeys } from '../server/claude.mjs';
 import { loadPersonas, buildSystemPrompt } from '../server/personas.mjs';
-import { fieldOf, axesOf, checklistOf, qualityCheck, customerPanel, panelLine, stripSystemLines, needsRevision, tidyRevision } from '../server/craft.mjs';
+import { fieldOf, axesOf, checklistOf, qualityCheck, customerPanel, panelLine, panelFeedback, stripSystemLines, needsRevision, tidyRevision } from '../server/craft.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from '../server/numbers.mjs';
 
 ensureFolders();
@@ -73,7 +73,7 @@ async function runOnce(mode, member, task) {
       const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
       if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
       if (needsNumberFix(nums)) lines.push('', '조회한 자료에서 찾을 수 없는 숫자:', ...nums.unverified.slice(0, 8).map((n) => `- ${n.raw} — "${n.line}"`), '출처에 적힌 그대로 고치고 출처를 붙이거나, 계산·추정이면 같은 줄에 "추정/계산"과 식을 붙이거나, 확인할 수 없으면 뺀다.');
-      if (panel?.weak) lines.push('', '가상 고객 3명의 반응이 약했다:', ...panel.people.map((p) => `- ${p.who} — 망설임: ${p.doubt}`), '망설임을 없애는 방향으로 고친다.');
+      lines.push(...panelFeedback(panel));
       lines.push('', '고친 뒤의 최종 결과물 전체를 다시 쓴다. 보완 내역은 본문(특히 맨 앞)에 넣지 않고 제목에 "보완본·수정본"을 붙이지 않는다. 맨 끝에만 "보완한 점:" 1~3줄을 쓴다.');
       const r2 = await ask({ ...base, systemPrompt, message: lines.join('\n'), resume: r.sessionId, maxTurns: 12 });
       addUse('B', r2);
@@ -98,6 +98,8 @@ function metrics(text, nums, panel) {
     derived: (String(text).match(/추정|계산/g) || []).length,
     numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null,
     panelAvg: panel?.avg ?? null,
+    panelOverall: panel?.overall ?? null,
+    panelMsgs: panel?.perMsg?.length ?? 0,
     chars: String(text).length,
   };
 }
@@ -185,8 +187,9 @@ fs.mkdirSync(outDir, { recursive: true });
 const outFile = path.join(outDir, `분야별_비교_${stamp}.html`);
 const metricRow = (r) => {
   const n = (x) => (x ? `확인 ${x.verified} · 추정 ${x.derived} · 미확인 ${x.unverified}` : '—');
-  return `<tr><td>${esc(r.field.label)}</td><td>A</td><td>${r.ma.conclusion ? '예' : '아니오'}</td><td>${r.ma.sources}</td><td>${r.ma.derived}</td><td>${n(r.ma.numbers)}</td><td>${r.ma.panelAvg ?? '—'}</td><td>${r.ma.chars.toLocaleString()}</td></tr>
-<tr class="hb"><td></td><td>B</td><td>${r.mb.conclusion ? '예' : '아니오'}</td><td>${r.mb.sources}</td><td>${r.mb.derived}</td><td>${n(r.mb.numbers)}</td><td>${r.mb.panelAvg ?? '—'}</td><td>${r.mb.chars.toLocaleString()}</td></tr>`;
+  const pn = (m) => (m.panelAvg == null ? '—' : `${m.panelAvg}${m.panelMsgs > 1 ? ` / ${m.panelOverall} (안 ${m.panelMsgs}개)` : ' (안 1개)'}`);
+  return `<tr><td>${esc(r.field.label)}</td><td>A</td><td>${r.ma.conclusion ? '예' : '아니오'}</td><td>${r.ma.sources}</td><td>${r.ma.derived}</td><td>${n(r.ma.numbers)}</td><td>${pn(r.ma)}</td><td>${r.ma.chars.toLocaleString()}</td></tr>
+<tr class="hb"><td></td><td>B</td><td>${r.mb.conclusion ? '예' : '아니오'}</td><td>${r.mb.sources}</td><td>${r.mb.derived}</td><td>${n(r.mb.numbers)}</td><td>${pn(r.mb)}</td><td>${r.mb.chars.toLocaleString()}</td></tr>`;
 };
 fs.writeFileSync(outFile, `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
@@ -209,7 +212,7 @@ details{border:1px solid #e6e6ea;border-radius:10px;padding:10px 14px;margin:8px
 <h2>분야별 평균 점수</h2>${bars(scoreRows, 10)}
 <h2>관점별 점수</h2>${bars(axisRows, 10)}
 <h2>점검표 충족률</h2>${bars(checkRows, 100)}
-<h2>자동 지표</h2><table><tr><th>분야</th><th>방식</th><th>첫 줄 결론</th><th>출처 표기</th><th>추정·계산 표시</th><th>숫자 검증</th><th>가상 고객 의향(5점)</th><th>글자 수</th></tr>
+<h2>자동 지표</h2><table><tr><th>분야</th><th>방식</th><th>첫 줄 결론</th><th>출처 표기</th><th>추정·계산 표시</th><th>숫자 검증</th><th>가상 고객: 최고 안 / 안 평균 (5점)</th><th>글자 수</th></tr>
 ${ok.map(metricRow).join('')}</table>
 <h2>심사 의견</h2>${ok.map((r) => `<p class="why"><b>${esc(r.field.label)}</b> — 우세 ${r.j.winner}: ${esc(r.j.reason)}</p>`).join('')}
 <h2>과제와 결과물 원문</h2>
