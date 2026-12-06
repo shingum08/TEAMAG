@@ -13,12 +13,32 @@ function stripForHex(html) {
     .replace(/&#x?[0-9a-f]+;/gi, ' ');
 }
 
+// AI가 만든 티가 나는 기본값 신호 (library/design/AI티_피하기.md 1장). 하나는 의도일 수 있어 2개 이상일 때만 실패로 본다.
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const near = (colors, target, tol) => [...colors].some((c) => hexRgb(c).every((v, i) => Math.abs(v - hexRgb(target)[i]) <= tol));
+export function aiTells(html, tokens = '') {
+  const s = String(html || '');
+  const all = `${s}\n${tokens || ''}`;
+  const colors = new Set((all.match(/#[0-9a-fA-F]{6}\b/g) || []).map((c) => c.toLowerCase()));
+  const css = (all.match(/<style[\s\S]*?<\/style>/gi) || []).join('\n') + '\n' + (tokens || '');
+  const body = s.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ');
+  const tells = [];
+  if (near(colors, '#f4f1ea', 12) && near(colors, '#d97757', 28)) tells.push('크림 바탕 + 테라코타 강조색 (가장 흔한 AI 조합)');
+  if (/text-transform\s*:\s*uppercase[^}]*letter-spacing|letter-spacing[^}]*text-transform\s*:\s*uppercase/i.test(css)) tells.push('자간 넓힌 대문자 라벨 (제목 위 EYEBROW)');
+  if ((body.match(/→\s*<\/(a|button)>/gi) || []).length >= 2) tells.push('버튼·링크 끝마다 "→"');
+  if ((css.match(/box-shadow\s*:[^;}]*rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0?\.(0[5-9]|1[0-2]?)\s*\)/gi) || []).length >= 3) tells.push('모든 카드에 같은 옅은 회색 그림자');
+  if ((s.match(/class\s*=\s*"[^"]*\b(fade-?up|reveal|fade-in-up)\b/gi) || []).length >= 4) tells.push('섹션마다 아래에서 올라오며 나타나기');
+  if ((body.match(/[^<>]{0,20}\s·\s[^<>]{1,20}\s·\s/g) || []).length >= 2) tells.push('"A · B · C" 가운뎃점 메타 줄');
+  return tells;
+}
+
 export function checkCanvas(html, tokens = '') {
   const s = String(html || '');
   const all = `${s}\n${tokens || ''}`;
   const colors = new Set((all.match(/#[0-9a-fA-F]{6}\b/g) || []).map((c) => c.toLowerCase()));
   const layered = (all.match(/text-shadow\s*:[^;}]*/gi) || []).some((t) => t.split(',').length >= 3);
   const sections = s.split(/<section/i).slice(1);
+  const tells = aiTells(s, tokens);
   return [
     // 경고만: 금속·홀로그램 그라디언트 색 단계는 HEX를 써도 된다 (이걸로 다시 시키지 않는다)
     { id: 'token-only', warn: true, ok: !/#[0-9a-fA-F]{3,8}\b/.test(stripForHex(s.replace(/(linear|radial|conic)-gradient\([^;]*\)/g, ' ').replace(/text-shadow\s*:[^;}]*/g, ' '))), msg: 'HTML에 하드코딩 HEX 색이 남아 있음' },
@@ -29,6 +49,7 @@ export function checkCanvas(html, tokens = '') {
     { id: 'anchor-core', ok: ['hero', 'cta'].every((x) => s.includes(`data-sec="${x}"`)), msg: '필수 앵커 data-sec="hero" 또는 data-sec="cta" 누락' },
     { id: 'section-size', ok: Math.max(0, ...sections.map((x) => x.split(/<\/section>/i)[0].split('\n').length)) <= 80, msg: '섹션 하나가 80줄을 넘음 (다른 사람이 이어 고치기 어려움)' },
     { id: 'font-link', ok: /<link[^>]+(fonts\.googleapis|fonts\.gstatic|jsdelivr|cdn)/i.test(s), msg: '웹폰트 <link> 없음 → 시스템 글꼴로 퇴보' },
+    { id: 'ai-defaults', ok: tells.length < 2, msg: `AI 기본값 신호 ${tells.length}개: ${tells.join(', ')} (library/design/AI티_피하기.md 1장대로 이 브리프에 맞는 선택으로 바꿀 것. 브리프가 직접 요구한 것은 그대로 둔다)` },
     { id: 'viewport', ok: /<meta[^>]+viewport/i.test(s), msg: 'viewport 메타 태그 없음 (모바일 깨짐)' },
   ];
 }

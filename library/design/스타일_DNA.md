@@ -17,7 +17,8 @@
 - Google Fonts 한글: Noto Sans KR, Noto Serif KR, IBM Plex Sans KR, Gothic A1, Gowun Dodum, Gowun Batang, Nanum Myeongjo, Hahmlet, Black Han Sans, Do Hyeon, Gaegu, Song Myung, Orbit
   `<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;700&display=swap" rel="stylesheet">`
 - Google Fonts 영문 제목용: Fraunces, Playfair Display, DM Serif Display, Instrument Serif, Space Grotesk, Inter, Bebas Neue, Archivo, Syne, Manrope
-- 짝 맞추기: 제목 1개 + 본문 1개(최대 2종). 한글 본문은 15~18px, 줄 간격 1.6~1.75, `word-break: keep-all`.
+- 짝 맞추기: 제목 1개 + 본문 1개(최대 2종, 쓰려면 확실히 다른 두 글꼴). 한글 본문은 15~18px, 줄 간격 1.6~1.75, `word-break: keep-all`. 한 줄은 한글 40자 안팎. 세리프 본문은 줄 간격을 조금 더 준다.
+- Pretendard·Inter·Noto Sans처럼 어디에나 쓰는 글꼴은 '기본값'이다. 본문에는 괜찮지만, 제목 글꼴은 이 브리프에 맞는 이유를 한 줄로 말할 수 있는 것으로 고른다. 제목에서는 글자 자체(크기·굵기·자간·배치)가 디자인의 일부가 되게 한다.
 
 ## 0-1. 모든 시안의 공통 점검표
 
@@ -126,4 +127,4 @@
 - 팔레트: 아이보리 #FFFBF5 · 테라코타 #C65D3B · 올리브 #6B7A3A · 글자 #2B2420
 - 글꼴: 제목 Gowun Batang 또는 Hahmlet, 본문 Pretendard
 - 레이아웃: 큰 제품·사진 영역, 후기 카드, 가격·혜택 강조 띠, 하단 고정 구매 버튼
-- 하지 말 것: 가격을 작게, 후기를 맨 아래에만
+- 하지 말 것: 가격을 작게, 후기를 맨 아래에만, 아이보리 + 테라코타만으로 끝내기 (AI 기본 조합과 겹친다. 올리브나 제품 사진의 색을 넓게 써서 비튼다)
