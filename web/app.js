@@ -573,6 +573,8 @@
     }
     main.innerHTML = `
       <div class="room-head" id="roomHead"></div>
+      <div id="crewSlot"></div>
+      <div id="bandSlot"></div>
       <div id="bannerSlot"></div>
       <div class="messages ${state.tab === 'chat' ? '' : 'hidden'}" id="messages"></div>
       <div class="files-view ${state.tab === 'files' ? '' : 'hidden'}" id="filesView"></div>
@@ -655,7 +657,7 @@
       <button class="icon-btn back-btn" data-back type="button" aria-label="목록으로">‹</button>
       ${avatarHtml(r, 'lg')}
       <div class="title"><h2>${esc(roomTitle(r))}</h2><div class="sub">${sub}</div></div>
-      ${r.kind === 'group' ? `<div class="stack" title="${esc(members.map(dn).join(', '))}">${members.slice(0, 6).map((m) => avatarHtml(m, 'sm')).join('')}${members.length > 6 ? `<div class="avatar sm group">+${members.length - 6}</div>` : ''}</div>` : ''}
+      ${r.kind === 'group' && state.tab !== 'chat' ? `<div class="stack" title="${esc(members.map(dn).join(', '))}">${members.slice(0, 6).map((m) => avatarHtml(m, 'sm')).join('')}${members.length > 6 ? `<div class="avatar sm group">+${members.length - 6}</div>` : ''}</div>` : ''}
       <div class="tabs">
         <button class="tab ${state.tab === 'chat' ? 'active' : ''}" data-tab="chat" type="button">채팅</button>
         <button class="tab ${state.tab === 'files' ? 'active' : ''}" data-tab="files" type="button">파일</button>
@@ -666,6 +668,57 @@
         ${r.kind === 'group' && !projectActive(p) ? '<button class="btn primary" data-kickoff type="button" title="각 파트가 질문하고, 팀장이 계획과 모델 배정을 짠 뒤 승인받고 시작합니다">킥오프</button>' : ''}
         ${r.kind === 'group' ? '<button class="btn" data-manage type="button">방 설정</button>' : '<button class="btn" data-reset type="button" title="이 팀원이 이전 대화를 잊고 새로 시작합니다">새 대화</button>'}
       </div>`;
+    renderCrew();
+    renderBand();
+  }
+
+  // 팀원 줄: 그룹 방 위쪽에 얼굴과 지금 상태. 누르면 그 팀원을 @멘션한다.
+  const lastAct = (j) => j?.activity?.[j.activity.length - 1]?.text || '';
+  function jobLabel(j) {
+    if (j.status === 'queued') return '차례 기다림';
+    if (j.waitingApproval) return '승인 대기';
+    let t = lastAct(j).trim();
+    if (!t) return '생각 중';
+    if (t.includes(':')) return t.split(':')[0].trim().slice(0, 8); // "웹 검색: …" → "웹 검색"
+    t = t.replace(/\s*(하는\s*)?중(입니다)?\.?$/, '').trim();
+    const w = t.split(/\s+/);
+    if (w.length > 1 && /는$/.test(w[w.length - 1])) w.pop(); // "쓰는", "기다리는" 같은 끝말은 뺀다
+    w[w.length - 1] = w[w.length - 1].replace(/(을|를)$/, '');
+    const two = w.slice(-2).join(' ');
+    return two.length <= 7 ? two : w[w.length - 1].slice(0, 7);
+  }
+  function renderCrew() {
+    const slot = $('crewSlot');
+    const r = room();
+    if (!slot) return;
+    if (!r || r.kind !== 'group' || state.tab !== 'chat') { slot.className = ''; slot.innerHTML = ''; return; }
+    const jobs = activeJobsIn(r.id);
+    const members = roomMembers(r).sort((a, b) => (b.id === 'leader') - (a.id === 'leader'));
+    slot.className = 'crew';
+    slot.innerHTML = members.map((m) => {
+      const j = jobs.find((x) => x.memberId === m.id);
+      const tip = `${dn(m)}${m.nick ? ` · ${m.name}` : ''}${j ? ` — ${lastAct(j) || '작업 중'}` : ' — 대기 중'} (누르면 @멘션)`;
+      return `<button class="crew-m ${j ? 'work' : 'idle'}" data-crew="${esc(m.id)}" type="button" title="${esc(tip)}">
+        <span class="crew-ring">${avatarHtml(m)}</span><b>${esc(dn(m))}</b><em>${esc(j ? jobLabel(j) : m.id === 'leader' ? '팀장' : '대기')}</em></button>`;
+    }).join('');
+  }
+
+  // 진행 띠: 프로젝트면 진행률과 단계, 아니면 지금 일하는 사람
+  function renderBand() {
+    const slot = $('bandSlot');
+    const r = room();
+    if (!slot) return;
+    if (!r || state.tab !== 'chat') { slot.innerHTML = ''; return; }
+    const p = proj(r.id);
+    if (r.kind === 'group' && p && ['running', 'paused', 'reviewing', 'reviewed'].includes(p.status)) { slot.innerHTML = progressBarHtml(p); return; }
+    const jobs = activeJobsIn(r.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (!jobs.length) { slot.innerHTML = ''; return; }
+    const people = [...new Set(jobs.map((j) => j.memberId))].map((id) => state.byId[id]).filter(Boolean);
+    const mins = Math.max(0, Math.round((Date.now() - new Date(jobs[0].createdAt).getTime()) / 60000));
+    const steps = jobs.slice(0, 6).map((j) => `<div class="${j.status === 'queued' ? '' : 'run'}" title="${esc(lastAct(j))}">${esc(dn(state.byId[j.memberId]) || j.memberName)}</div>`).join('');
+    slot.innerHTML = `<div class="band"><div class="band-big">${people.length}<small>명</small></div>
+      <div class="band-t">지금 ${people.length}명이 일하고 있어요<span>${mins ? `${mins}분째 진행 중` : '방금 시작'} · ${esc(people.map(dn).join(', '))}</span></div>
+      <div class="band-steps">${steps}</div></div>`;
   }
 
   function renderBanner() {
@@ -987,7 +1040,7 @@
         <span>${p.status === 'asking' ? '각 파트가 물어볼 킥오프 질문을 모으는 중' : '브리프, 작업 보드, 팀원별 모델 배정을 짜는 중'}</span></div>`;
     } else if (p.status === 'answering') slot.innerHTML = kickoffFormHtml(p);
     else if (p.status === 'approval') slot.innerHTML = planCardHtml(p);
-    else slot.innerHTML = progressBarHtml(p);
+    else { slot.innerHTML = ''; renderBand(); } // 진행 중인 프로젝트는 위쪽 진행 띠에 보인다
   }
 
   function kickoffFormHtml(p) {
@@ -1049,23 +1102,30 @@
     const tasks = p.tasks || [];
     const done = tasks.filter((t) => t.status === 'done').length;
     const stageIdx = p.stage === 'done' ? STAGES.length : Math.max(0, STAGES.findIndex(([k]) => k === p.stage));
+    const finished = ['reviewing', 'reviewed', 'done'].includes(p.status);
+    const within = p.stage === 'work' && tasks.length ? done / tasks.length : 0;
+    const pct = finished ? 100 : Math.min(99, Math.round(((stageIdx + within) / STAGES.length) * 100));
     const steps = STAGES.map(([k, label], i) => {
-      const cls = i < stageIdx ? 'done' : i === stageIdx && p.status === 'running' ? 'now' : i === stageIdx && p.status === 'paused' ? 'paused' : '';
+      const cls = finished || i < stageIdx ? 'ok' : i === stageIdx ? (p.status === 'paused' ? 'paused' : 'run') : '';
       const extra = k === 'work' && tasks.length ? ` ${done}/${tasks.length}` : '';
-      return `<span class="step ${cls}">${i === stageIdx && p.status === 'running' ? '<span class="dots"><i></i><i></i><i></i></span>' : ''}${esc(label)}${extra}</span>`;
-    }).join('<span class="step-sep">›</span>');
+      return `<div class="${cls}">${esc(label)}${extra}</div>`;
+    }).join('');
+    const working = activeJobsIn(p.roomId).length;
+    const line = p.status === 'paused' ? `멈춤${p.pausedReason ? ` · ${esc(p.pausedReason)}` : ''}`
+      : p.status === 'reviewing' ? '팀장이 추가 검수 중'
+      : p.status === 'reviewed' ? '보고서가 완성됐어요'
+      : working ? `지금 ${working}명이 일하고 있어요` : esc(PROJECT_STATUS[p.status] || '');
     const report = p.finalReport;
-    return `<div class="pcard bar">
-      <b class="pb-title">${esc(p.title)}</b>
-      <span class="steps">${steps}</span>
-      ${p.status === 'paused' ? `<span class="paused-chip" title="${esc(p.pausedReason || '')}">멈춤${p.pausedReason ? ` · ${esc(p.pausedReason)}` : ''}</span>` : ''}
-      ${p.status === 'reviewing' ? '<span class="dots"><i></i><i></i><i></i></span><span>팀장이 추가 검수 중</span>' : ''}
-      ${p.status === 'reviewed' ? '<span class="ok-chip">보고서 완성</span>' : ''}
-      <span class="spacer"></span>
-      <button class="btn small" data-tab="project" type="button">보드</button>
-      ${p.status === 'paused' ? '<button class="btn small primary" data-resume type="button">이어서 진행</button>' : ''}
-      ${report ? `<a class="btn small" href="${fileUrl(p.roomId, report.html)}" target="_blank" rel="noopener">보고서 열기</a>` : ''}
-      ${p.status === 'reviewed' ? '<button class="btn small" data-review type="button" title="팀장이 최종 보고서를 한 번 더 검수합니다">추가 검수</button><button class="btn small primary" data-finish type="button">프로젝트 마치기</button>' : ''}
+    return `<div class="band proj">
+      <div class="band-big">${pct}<small>%</small></div>
+      <div class="band-t">${esc(p.title)}<span>${line}</span></div>
+      <div class="band-steps">${steps}</div>
+      <div class="band-acts">
+        <button class="btn small" data-tab="project" type="button">보드</button>
+        ${p.status === 'paused' ? '<button class="btn small primary" data-resume type="button">이어서 진행</button>' : ''}
+        ${report ? `<a class="btn small" href="${fileUrl(p.roomId, report.html)}" target="_blank" rel="noopener">보고서 열기</a>` : ''}
+        ${p.status === 'reviewed' ? '<button class="btn small" data-review type="button" title="팀장이 최종 보고서를 한 번 더 검수합니다">추가 검수</button><button class="btn small primary" data-finish type="button">프로젝트 마치기</button>' : ''}
+      </div>
     </div>`;
   }
 
@@ -1688,6 +1748,18 @@
     if (t.closest('[data-manage]')) return openRoomModal(room());
     if (t.closest('[data-goto]')) return openRoom(t.closest('[data-goto]').dataset.goto);
     if (t.closest('[data-open-dm]')) return openRoom(`dm-${t.closest('[data-open-dm]').dataset.openDm}`);
+    const crew = t.closest('[data-crew]');
+    if (crew) {
+      const m = state.byId[crew.dataset.crew];
+      const input = $('input');
+      if (!m || !input) return;
+      const tag = `@${dn(m)} `;
+      if (!input.value.includes(tag.trim())) input.value = `${input.value && !/\s$/.test(input.value) ? `${input.value} ` : input.value}${tag}`;
+      state.drafts[state.currentRoomId] = input.value;
+      input.focus();
+      input.selectionStart = input.selectionEnd = input.value.length;
+      return;
+    }
     const pick = t.closest('[data-pick]');
     if (pick) { e.preventDefault(); return pickMention(Number(pick.dataset.pick)); }
     const rm = t.closest('[data-remove-att]');
