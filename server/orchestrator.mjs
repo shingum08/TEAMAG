@@ -15,7 +15,7 @@ import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
 import { designKind } from './designKind.mjs';
-import { fieldOf, qualityCheck, customerPanel, panelLine, stripSystemLines } from './craft.mjs';
+import { fieldOf, qualityCheck, customerPanel, panelLine, stripSystemLines, needsRevision, tidyRevision } from './craft.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -683,7 +683,7 @@ async function runJob(job) {
         };
         let { nums, qc, panel } = await check();
         let revised = false;
-        if ((!qc.pass || needsNumberFix(nums) || panel?.weak) && !job.controller.signal.aborted) {
+        if (needsRevision(qc, needsNumberFix(nums)) && !job.controller.signal.aborted) {
           const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
           if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
           if (needsNumberFix(nums)) {
@@ -694,8 +694,9 @@ async function runJob(job) {
             lines.push('', '가상 고객 3명의 반응이 약했다 (AI 시뮬레이션이지만 타깃 관점의 신호로 본다):', ...panel.people.map((p) => `- ${p.who} — 멈춤 ${p.stop ? '예' : '아니오'}, 의향 ${Number.isFinite(p.intent) ? p.intent : '?'}/5, 망설임: ${p.doubt}`));
             lines.push('망설임을 없애는 방향으로 훅·약속·증거·행동 유도를 고친다. 안을 새로 늘리지 않는다.');
           }
-          lines.push('', '결과 파일이 있으면 Edit로 해당 부분만 고친다 (전체를 새로 쓰지 않는다). 답변은 고친 뒤의 최종 결과를 처음 답처럼 다시 쓰되, 맨 끝에 "보완한 점:"을 1~3줄 붙인다.');
+          lines.push('', '결과 파일이 있으면 Edit로 해당 부분만 고친다 (전체를 새로 쓰지 않는다). 답변은 고친 뒤의 최종 결과를 처음 답처럼 다시 쓴다.', '보완 내역은 본문(특히 맨 앞)에 넣지 않고 제목에 "보완본·수정본"을 붙이지 않는다. 맨 끝에만 "보완한 점:" 1~3줄을 쓴다.');
           outcome = await revise(outcome, lines.join('\n'));
+          outcome.reply.text = tidyRevision(outcome.reply.text);
           revised = true;
           for (const rel of written) {
             const info = fileInfo(base, rel);

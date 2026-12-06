@@ -9,7 +9,7 @@ import path from 'node:path';
 import { PATHS, ensureFolders } from '../server/paths.mjs';
 import { ask, dataMcp, getDataKeys } from '../server/claude.mjs';
 import { loadPersonas, buildSystemPrompt } from '../server/personas.mjs';
-import { fieldOf, axesOf, checklistOf, qualityCheck, customerPanel, panelLine, stripSystemLines } from '../server/craft.mjs';
+import { fieldOf, axesOf, checklistOf, qualityCheck, customerPanel, panelLine, stripSystemLines, needsRevision, tidyRevision } from '../server/craft.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from '../server/numbers.mjs';
 
 ensureFolders();
@@ -69,15 +69,15 @@ async function runOnce(mode, member, task) {
       qc = await qualityCheck({ member, brief: task, content: text, numbers: [numberLine(nums), panelLine(panel)].filter(Boolean).join(' / ') });
     };
     await check();
-    if (!qc.pass || needsNumberFix(nums) || panel?.weak) {
+    if (needsRevision(qc, needsNumberFix(nums))) {
       const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
       if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
       if (needsNumberFix(nums)) lines.push('', '조회한 자료에서 찾을 수 없는 숫자:', ...nums.unverified.slice(0, 8).map((n) => `- ${n.raw} — "${n.line}"`), '출처에 적힌 그대로 고치고 출처를 붙이거나, 계산·추정이면 같은 줄에 "추정/계산"과 식을 붙이거나, 확인할 수 없으면 뺀다.');
       if (panel?.weak) lines.push('', '가상 고객 3명의 반응이 약했다:', ...panel.people.map((p) => `- ${p.who} — 망설임: ${p.doubt}`), '망설임을 없애는 방향으로 고친다.');
-      lines.push('', '고친 뒤의 최종 결과물 전체를 다시 쓴다.');
+      lines.push('', '고친 뒤의 최종 결과물 전체를 다시 쓴다. 보완 내역은 본문(특히 맨 앞)에 넣지 않고 제목에 "보완본·수정본"을 붙이지 않는다. 맨 끝에만 "보완한 점:" 1~3줄을 쓴다.');
       const r2 = await ask({ ...base, systemPrompt, message: lines.join('\n'), resume: r.sessionId, maxTurns: 12 });
       addUse('B', r2);
-      if (String(r2.text || '').trim().length > 200) text = stripSystemLines(r2.text);
+      if (String(r2.text || '').trim().length > 200) text = tidyRevision(stripSystemLines(r2.text));
       revised = true;
       await check();
     }

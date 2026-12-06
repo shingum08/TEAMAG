@@ -209,3 +209,38 @@ export function stripSystemLines(text) {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n');
 }
+
+// 보완할지 정한다: 치명적 실수·숫자 미확인이 많으면 반드시, 그 밖에는 점검표 85% 미만일 때만 (사용량 절약)
+// 가상 고객 패널은 참고 신호라 혼자서는 보완을 부르지 않는다.
+export function needsRevision(qc, numsFix) {
+  if (!qc) return Boolean(numsFix);
+  if (qc.fatal || numsFix) return true;
+  if (qc.pass) return false;
+  const m = String(qc.score || '').match(/(\d+)\s*\/\s*(\d+)/);
+  if (m && Number(m[2]) > 0 && Number(m[1]) / Number(m[2]) >= 0.85) return false;
+  return true;
+}
+
+// 보완본 맨 앞에 붙은 "수정 사항 / 보완한 부분" 메모를 끝으로 옮기고, 제목의 "(보완본)" 같은 표시를 지운다
+export function tidyRevision(text) {
+  const lines = String(text || '').split('\n');
+  const isHead = (l) => /^\s*(#{1,6}\s*)?(\*\*)?\s*(수정\s*사항|보완한\s*(부분|점|내용)|보완\s*내용|수정\s*내용)\s*(\*\*)?\s*[:：]?\s*(\*\*)?\s*$/.test(l) || /^\s*(\*\*)?\s*(보완한\s*(부분|점|내용)은|수정\s*사항)[^\n]{0,40}(\*\*)?\s*$/.test(l);
+  const isItem = (l) => /^\s*([-*•]|\d+[.)])\s+/.test(l);
+  let start = -1;
+  for (let i = 0; i < Math.min(lines.length, 18); i += 1) if (isHead(lines[i])) { start = i; break; }
+  const out = [...lines];
+  let note = [];
+  if (start >= 0) {
+    let end = start + 1;
+    while (end < out.length && (isItem(out[end]) || (!out[end].trim() && end + 1 < out.length && isItem(out[end + 1])) || /^\s{2,}\S/.test(out[end]))) end += 1;
+    note = out.slice(start + 1, end).filter((l) => l.trim()).map((l) => (/^\s{2,}/.test(l) ? l.replace(/^\s+([-*•]|\d+[.)])?\s*/, '  - ') : l.replace(/^\s*([-*•]|\d+[.)])\s+/, '- ')));
+    if (note.length) out.splice(start, end - start);
+  }
+  // 제목의 보완본·수정본 표시
+  for (let i = 0; i < Math.min(out.length, 3); i += 1) {
+    if (/^\s*#/.test(out[i])) out[i] = out[i].replace(/[,，]\s*(보완본|수정본)\s*(?=[)）])/, '').replace(/\s*[(（]\s*(보완본|수정본)\s*[)）]/, '').replace(/[:,：]\s*(보완본|수정본)(?=\s*[(（]|\s*$)/, '').replace(/\s*(보완본|수정본)\s*$/, '');
+  }
+  let body = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (note.length && !/보완한\s*점\s*[:：]/.test(body)) body += `\n\n보완한 점:\n${note.slice(0, 5).join('\n')}`;
+  return body;
+}
