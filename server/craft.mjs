@@ -47,6 +47,10 @@ export function checklistOf(field) {
   const sec = section(docText(field), '제출 전 점검표');
   return sec.split('\n').map((l) => l.replace(/^\s*-\s*\[\s*\]\s*/, '').trim()).filter((l) => l && !l.startsWith('#'));
 }
+export function fatalOf(field) {
+  const sec = section(docText(field), '치명적 실수');
+  return sec.split('\n').filter((l) => /^\s*-\s+/.test(l)).map((l) => l.replace(/^\s*-\s*/, '').trim()).filter(Boolean);
+}
 export function axesOf(field) {
   const sec = section(docText(field), '비평할 때 두 관점');
   return sec.split('\n').map((l) => l.replace(/^\s*-\s*/, '').replace(/\*\*/g, '').trim()).filter(Boolean);
@@ -63,6 +67,8 @@ export function craftNote(member) {
     '- 제출 전에 문서 끝의 "제출 전 점검표"로 스스로 확인하고, 답변 끝에 "자체 점검: 통과 n/n — 부족한 점 1줄"을 붙인다.',
     `- 다른 팀원의 결과를 평가할 때는 두 관점으로 본다: ${axes}.`,
     ...(f.numbers ? ['- 숫자는 원칙 문서의 "숫자 표기 규칙"대로 쓴다. 결과는 자동 숫자 검증을 거친다 (조회한 자료에 없는 숫자는 "미확인"으로 표시되고, 많으면 되돌아온다).'] : []),
+    '- 원칙 문서의 "치명적 실수"는 하나라도 있으면 되돌아온다. 제출 전에 특히 확인한다.',
+    '- "숫자 검증", "품질 점검", "가상 고객 패널" 줄은 시스템이 붙인다. 직접 쓰지 않는다.',
     '- 왜 그렇게 판단했는지 근거가 드러나게 쓴다. 일반론·교과서식 설명은 쓰지 않는다.',
   ].join('\n');
 }
@@ -82,19 +88,25 @@ export async function qualityCheck({ member, brief, content, numbers, signal }) 
   const checklist = checklistOf(f);
   const prompt = [
     `[${f.label} 결과물 품질 검사 — 너는 깐깐한 선배 검토자다]`,
-    '아래 결과물이 맡은 일과 점검표를 채웠는지 본다. 사소한 문체는 지적하지 않는다. 결과물의 가치를 크게 떨어뜨리는 빠짐만 본다.',
+    '아래 결과물이 맡은 일과 점검표를 채웠는지 본다. 사소한 문체는 지적하지 않는다. 결과물의 가치를 크게 떨어뜨리는 빠짐과 오류만 본다.',
+    '점검표 항목마다 결과물에서 근거를 찾아 판단하고, 근거를 찾을 수 없으면 미충족으로 센다. 그럴듯해 보인다는 이유로 통과시키지 않는다.',
+    '아래 "치명적 실수"가 하나라도 있으면 판정은 반드시 "보완 필요"다. 숫자는 직접 다시 계산해 본다 (합계·곱셈·단위).',
     '',
     '[맡은 일 / 브리프]',
     String(brief || '').slice(0, 2500),
     '',
     '[점검표]',
     ...checklist.map((c, i) => `${i + 1}. ${c}`),
+    '',
+    '[치명적 실수]',
+    ...fatalOf(f).map((c) => `- ${c}`),
     ...(numbers ? ['', `[자동 검사 결과] ${numbers}`] : []),
     '',
     '[결과물]',
     String(content || '').slice(0, 14000),
     '',
     '답 형식 (다른 말 없이):',
+    '치명적: 없음 | (해당 항목과 결과물의 위치)',
     '판정: 통과 | 보완 필요',
     '충족: n/전체',
     '보완: (보완 필요일 때만, 결과물에서 무엇을 어떻게 고칠지 1줄씩 최대 3개)',
@@ -102,14 +114,17 @@ export async function qualityCheck({ member, brief, content, numbers, signal }) 
   try {
     const r = await ask({ systemPrompt: '너는 결과물 품질 검토자다. 짧고 구체적으로 답한다.', message: prompt, model: 'haiku', tools: [], maxTurns: 1, signal, memberId: member.id, memberName: `${member.name} 품질 검사` });
     const text = String(r.text || '');
-    const pass = !/판정\s*[:：]\s*보완/.test(text);
+    const fatal = ((text.match(/치명적\s*[:：]\s*(.+)/) || [])[1] || '').trim();
+    const hasFatal = fatal && !/^없음/.test(fatal);
+    const pass = !/판정\s*[:：]\s*보완/.test(text) && !hasFatal;
     const score = (text.match(/충족\s*[:：]\s*(\d+\s*\/\s*\d+)/) || [])[1]?.replace(/\s/g, '') || '';
     const issues = (text.split(/보완\s*[:：]/)[1] || '')
       .split('\n')
       .map((l) => l.replace(/^\s*[-\d.)]+\s*/, '').trim())
       .filter((l) => l && !/^없음/.test(l))
       .slice(0, 3);
-    return { pass: pass || !issues.length, score, issues, usage: r.usage };
+    if (hasFatal && !issues.some((x) => x.includes(fatal.slice(0, 10)))) issues.unshift(`치명적 실수: ${fatal}`);
+    return { pass: pass || !issues.length, score, issues: issues.slice(0, 4), fatal: hasFatal ? fatal : '', usage: r.usage };
   } catch (err) {
     return { pass: true, issues: [], error: err.message };
   }
@@ -124,7 +139,9 @@ export async function customerPanel({ member, brief, content, signal }) {
   const prompt = [
     `[가상 고객 패널 — ${f.label} 결과물 반응 보기]`,
     '아래 브리프의 타깃에 해당하는 가상 고객 3명을 만든다. 나이·직업보다 "지금 어떤 상황이고 무엇이 고민인지"로 서로 다르게 만든다.',
-    '각 고객이 되어 결과물(카피·콘텐츠·캠페인)을 처음 본 것처럼 솔직하게 반응한다. 마케터가 듣기 좋은 말을 하지 않는다. 광고를 싫어하는 보통 사람처럼.',
+    '결과물 중 **고객에게 실제로 보이는 부분만** 본다: 광고 카피, 훅, 메시지 안, 콘텐츠 본문·장면. 예산·일정·지표·실험 계획 같은 내부 계획은 고객이 보지 않으므로 무시한다.',
+    '고객에게 보이는 문구가 전혀 없으면 다른 말 없이 "고객 문구 없음"이라고만 답한다.',
+    '각 고객이 되어 그 문구를 피드에서 처음 본 것처럼 솔직하게 반응한다. 광고에 무관심한 보통 사람의 눈으로, 좋으면 좋다고 하고 별로면 별로라고 한다.',
     '',
     '[브리프]',
     String(brief || '').slice(0, 2000),
@@ -144,7 +161,9 @@ export async function customerPanel({ member, brief, content, signal }) {
   ].join('\n');
   try {
     const r = await ask({ systemPrompt: '너는 가상 고객 패널 진행자다. 고객의 솔직한 반응만 짧게 쓴다.', message: prompt, model: 'haiku', tools: [], maxTurns: 1, signal, memberId: member.id, memberName: `${member.name} 고객 패널` });
-    return parsePanel(String(r.text || ''));
+    const t = String(r.text || '');
+    if (/고객\s*문구\s*없음/.test(t) && !/고객\s*1\s*[:：]/.test(t)) return null;
+    return parsePanel(t);
   } catch (err) {
     return null;
   }
@@ -180,4 +199,13 @@ export function panelLine(p) {
   if (p.top && p.top[1] > 1) parts.push(`선호 ${p.top[0]} ${p.top[1]}/${p.people.length}`);
   if (p.summary) parts.push(`망설임: ${p.summary.slice(0, 80)}`);
   return `가상 고객 패널 (AI 시뮬레이션, 사전 거르기용): ${parts.join(' · ')}`;
+}
+
+// 팀원이 시스템 줄(숫자 검증·품질 점검·가상 고객 패널)을 직접 써 넣었으면 지운다 — 시스템이 실제 결과로 다시 붙인다
+export function stripSystemLines(text) {
+  return String(text || '')
+    .split('\n')
+    .filter((l) => !/^\s*(>\s*)?(\*\*)?\s*(숫자\s*검증|품질\s*점검|가상\s*고객\s*패널)\s*(\*\*)?\s*[:：(]/.test(l))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
 }

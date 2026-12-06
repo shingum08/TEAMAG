@@ -15,7 +15,7 @@ import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
 import { designKind } from './designKind.mjs';
-import { fieldOf, qualityCheck, customerPanel, panelLine } from './craft.mjs';
+import { fieldOf, qualityCheck, customerPanel, panelLine, stripSystemLines } from './craft.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -672,7 +672,7 @@ async function runJob(job) {
         const trig = job.triggerId ? db.getMessage(job.triggerId) : null;
         const brief = [trig?.text ? `[맡긴 사람의 지시]\n${String(trig.text).slice(0, 2500)}` : '', instructionFor(job, people).slice(0, 1500)].filter(Boolean).join('\n\n');
         const check = async () => {
-          const content = deliverableText(base, outcome.reply.text, files);
+          const content = deliverableText(base, stripSystemLines(outcome.reply.text), files);
           const nums = field.numbers ? verifyNumbers(content, job.sources || []) : null;
           job.activity.push({ at: new Date().toISOString(), text: field.panel ? '가상 고객 패널과 품질 검사 중' : '결과물 품질 검사 중' });
           emitJob(job);
@@ -708,7 +708,7 @@ async function runJob(job) {
         if (nums?.total) foot.push(numberLine(nums));
         if (panel) foot.push(panelLine(panel));
         if (!qc.pass && qc.issues.length) foot.push(`남은 보완점: ${qc.issues.join(' / ')}`);
-        outcome.reply.text = `${String(outcome.reply.text || '').trim()}\n\n> ${foot.join('\n> ')}`;
+        outcome.reply.text = `${stripSystemLines(outcome.reply.text).trim()}\n\n> ${foot.join('\n> ')}`;
       } catch (err) {
         console.warn('[품질 검사] 건너뜀:', err.message);
       }

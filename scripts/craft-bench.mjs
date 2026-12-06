@@ -9,7 +9,7 @@ import path from 'node:path';
 import { PATHS, ensureFolders } from '../server/paths.mjs';
 import { ask, dataMcp, getDataKeys } from '../server/claude.mjs';
 import { loadPersonas, buildSystemPrompt } from '../server/personas.mjs';
-import { fieldOf, axesOf, checklistOf, qualityCheck, customerPanel, panelLine } from '../server/craft.mjs';
+import { fieldOf, axesOf, checklistOf, qualityCheck, customerPanel, panelLine, stripSystemLines } from '../server/craft.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from '../server/numbers.mjs';
 
 ensureFolders();
@@ -59,7 +59,7 @@ async function runOnce(mode, member, task) {
   const t0 = Date.now();
   let r = await ask({ ...base, systemPrompt, message: task });
   addUse(mode, r);
-  let text = r.text || '';
+  let text = stripSystemLines(r.text || '');
   const field = fieldOf(member);
   let qc = null; let nums = null; let panel = null; let revised = false;
   if (mode === 'B') {
@@ -77,7 +77,7 @@ async function runOnce(mode, member, task) {
       lines.push('', '고친 뒤의 최종 결과물 전체를 다시 쓴다.');
       const r2 = await ask({ ...base, systemPrompt, message: lines.join('\n'), resume: r.sessionId, maxTurns: 12 });
       addUse('B', r2);
-      if (String(r2.text || '').trim().length > 200) text = r2.text;
+      if (String(r2.text || '').trim().length > 200) text = stripSystemLines(r2.text);
       revised = true;
       await check();
     }
@@ -90,9 +90,10 @@ async function runOnce(mode, member, task) {
 
 // 자동 지표
 function metrics(text, nums, panel) {
-  const first = String(text || '').split('\n').map((l) => l.replace(/^[#>*\s-]+/, '').trim()).find(Boolean) || '';
+  // 첫 부분(제목 다음 8줄 안)에 결론·추천·요약이 나오는가
+  const head = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 9).join('\n');
   return {
-    conclusion: /(결론|추천|요약|한\s*줄|제안|할 만하다|해야|하자|입니다|합니다)/.test(first) && first.length < 160,
+    conclusion: /(^|\n)[#>*\s-]*(\*\*)?\s*(결론|추천|요약|한\s*줄\s*(요약|결론|전략)|한\s*장\s*요약)/.test(head),
     sources: (String(text).match(/https?:\/\//g) || []).length + (String(text).match(/출처/g) || []).length,
     derived: (String(text).match(/추정|계산/g) || []).length,
     numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null,
@@ -123,8 +124,8 @@ async function judge(member, task, a, b) {
   addUse('judge', r);
   const t = String(r.text || '');
   const score = (k) => {
-    const ax = axes.map((x) => Number((t.match(new RegExp(`결과물${k}\\s*${x.replace(/[[\]]/g, '')}\\s*[:：]\\s*(\\d+(?:\\.\\d)?)`)) || [])[1] || NaN));
-    const ck = (t.match(new RegExp(`결과물${k}\\s*점검표\\s*[:：]\\s*(\\d+)\\s*/\\s*(\\d+)`)) || []);
+    const ax = axes.map((x) => Number((t.match(new RegExp(`결과물\\s*${k}[^\\n]{0,6}?${x.replace(/[[\]]/g, '').replace(/\s+/g, '\\s*')}[\\]*\\s]*[:：]\\s*(\\d+(?:\\.\\d)?)`)) || [])[1] || NaN));
+    const ck = (t.match(new RegExp(`결과물\\s*${k}[^\\n]{0,6}?점검표[\\]*\\s]*[:：]\\s*(\\d+)\\s*/\\s*(\\d+)`)) || []);
     return { axes: ax, check: ck[1] ? `${ck[1]}/${ck[2]}` : '', checkRatio: ck[1] ? Number(ck[1]) / Number(ck[2]) : NaN };
   };
   const s1 = score(1); const s2 = score(2);
