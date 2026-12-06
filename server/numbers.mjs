@@ -15,17 +15,41 @@ const digits = (s) => String(s).replace(/,/g, '');
 export function extractNumbers(text) {
   const out = [];
   const seen = new Set();
-  for (const line of String(text || '').split(/\n/)) {
-    if (!line.trim() || SKIP_LINE_RE.test(line)) continue;
-    const derived = DERIVED_RE.test(line);
+  // 문맥 표시: 굵은 소제목·제목·표 바로 위 설명줄에 "추정·가정"이 있으면 그 아래 항목과 표는 추정으로 본다
+  let ctx = false;
+  let tableCtx = false;
+  let prev = '';
+  for (const raw of String(text || '').split(/\n/)) {
+    // 링크 주소는 숫자로 읽지 않는다 (%ED%8E%AB 같은 인코딩이 86%처럼 보인다). 링크 글자는 남긴다.
+    const line = raw.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, ' ');
+    const t = line.trim();
+    if (/^#{1,6}\s/.test(t)) ctx = DERIVED_RE.test(t);
+    else if (/^\*\*[^*]+\*\*\s*[:：]?\s*$/.test(t)) ctx = DERIVED_RE.test(t);
+    if (t.startsWith('|')) {
+      if (!prev.startsWith('|')) tableCtx = ctx || DERIVED_RE.test(t) || DERIVED_RE.test(prev);
+    } else tableCtx = false;
+    if (t) prev = t;
+    if (!t || SKIP_LINE_RE.test(line)) continue;
+    const derived = DERIVED_RE.test(line) || ctx || tableCtx;
+    // "32만 143명" 같은 만 단위 복합 숫자는 하나로 본다
+    let rest0 = line;
+    for (const c of line.matchAll(/(?<![\d.,])(\d{1,4})\s?만\s?(\d{1,3},\d{3}|\d{1,4})\s?(명|원|가구|건|개|마리|대)/g)) {
+      const value = String(Number(c[1]) * 1e4 + Number(digits(c[2])));
+      const key = `${value}${c[3]}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ raw: c[0].trim(), value, unit: c[3], line: t.slice(0, 160), derived, compound: 'man' });
+      }
+      rest0 = rest0.replace(c[0], ' ');
+    }
     // "3조 2,000억 원" 같은 복합 금액은 하나로 본다
-    let rest = line;
-    for (const c of line.matchAll(/(\d+(?:\.\d+)?)\s?조\s?(\d{1,3}(?:,\d{3})*|\d+)\s?억\s?(원)?/g)) {
+    let rest = rest0;
+    for (const c of rest0.matchAll(/(\d+(?:\.\d+)?)\s?조\s?(\d{1,3}(?:,\d{3})*|\d+)\s?억\s?(원)?/g)) {
       const value = String(Number(c[1]) * 1e12 + Number(digits(c[2])) * 1e8);
       const key = `${value}원`;
       if (!seen.has(key)) {
         seen.add(key);
-        out.push({ raw: c[0].trim(), value, unit: '', line: line.trim().slice(0, 160), derived, compound: true });
+        out.push({ raw: c[0].trim(), value, unit: '', line: t.slice(0, 160), derived, compound: true });
       }
       rest = rest.replace(c[0], ' ');
     }
@@ -40,7 +64,7 @@ export function extractNumbers(text) {
       const key = `${value}${unit}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ raw: m[0].trim(), value, unit, line: line.trim().slice(0, 160), derived });
+      out.push({ raw: m[0].trim(), value, unit, line: t.slice(0, 160), derived });
     }
   }
   return out;
@@ -52,6 +76,12 @@ function variantsOf(n) {
   const out = new Set();
   const v = n.value.includes('.') ? n.value.replace(/0+$/, '').replace(/\.$/, '') : n.value;
   out.add(v);
+  if (n.compound === 'man') {
+    const tight = n.raw.replace(/\s/g, '').replace(/(명|원|가구|건|개|마리|대)$/, '');
+    out.add(tight);
+    out.add(Number(n.value).toLocaleString('en-US'));
+    return [...out];
+  }
   if (n.compound) {
     out.add(n.raw.replace(/\s/g, '').replace(/원$/, ''));
     const eok = Number(n.value) / 1e8;
@@ -86,7 +116,7 @@ export function verifyNumbers(text, sources = []) {
     const short = n.value.replace(/\D/g, '').length <= 2 && !n.compound;
     const ok = short
       ? new RegExp(`(?<![\\d.])${n.value.replace(/\./g, '\\.')}\\s?${n.unit.replace(/[%$]/g, (c) => `\\${c}`).slice(0, 2)}`).test(src)
-      : variantsOf(n).some((x) => hasNumber(src, digits(x)) || (/[조억]/.test(x) && srcTight.includes(digits(x))));
+      : variantsOf(n).some((x) => hasNumber(src, digits(x)) || (/[조억만]/.test(x) && srcTight.includes(digits(x))));
     if (ok) verified.push(n);
     else if (n.derived) derived.push(n);
     else unverified.push(n);
