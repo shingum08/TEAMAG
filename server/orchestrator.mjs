@@ -16,6 +16,7 @@ import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTop
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
 import { designKind } from './designKind.mjs';
 import { fieldOf, qualityCheck, customerPanel, panelLine, panelFeedback, stripSystemLines, needsRevision, tidyRevision } from './craft.mjs';
+import { codeChecks, codeLine, codeFeedback, needsCodeFix } from './codeChecks.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -497,12 +498,14 @@ function collectSource(job, base, text, name, input) {
   if (job.sourceBytes <= SOURCE_CAP) job.sources.push(String(text));
 }
 // 품질 검사에 넣을 결과물 본문: 답변 + 글로 된 결과 파일 (HTML은 글자만)
-function deliverableText(base, replyText, files) {
+function deliverableText(base, replyText, files, { code = false } = {}) {
   const parts = [String(replyText || '')];
   for (const f of files.values()) {
-    if (!/\.(md|txt|csv|html?|json)$/i.test(f.path)) continue;
+    const isCode = /\.(m?js|cjs|jsx|tsx?|py|css|sh|bat|ps1)$/i.test(f.path);
+    if (!/\.(md|txt|csv|html?|json)$/i.test(f.path) && !(code && isCode)) continue;
     try {
       let t = fs.readFileSync(path.join(base, f.path), 'utf8');
+      if (code && (isCode || /\.html?$/i.test(f.path))) { parts.push(`\n[코드 파일: ${f.path}]\n${t.slice(0, 6000)}`); continue; }
       if (/\.html?$/i.test(f.path)) t = t.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<\/(p|div|li|tr|h\d|br)>/gi, '\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ');
       parts.push(`\n[파일: ${f.path}]\n${t.slice(0, 40000)}`);
     } catch {}
@@ -660,7 +663,7 @@ async function runJob(job) {
     for (const key of [...files.keys()]) if (key.startsWith(`${WORK_DIR}/`) || key.startsWith(`${UPLOADS_DIR}/`)) files.delete(key);
     for (const f of job.opts.extraFiles || []) if (!files.has(f.path)) files.set(f.path, f);
 
-    // 분야별 품질 검사 (리서치·기획·마케팅·콘텐츠·BM): 점검표 + 숫자 검증 → 크게 빠지면 한 번 보완
+    // 분야별 품질 검사 (리서치·기획·마케팅·콘텐츠·BM·개발): 점검표 + 숫자 검증·실행 검사 → 크게 빠지면 한 번 보완
     const field = fieldOf(member);
     let quality = null;
     if (
@@ -672,18 +675,19 @@ async function runJob(job) {
         const trig = job.triggerId ? db.getMessage(job.triggerId) : null;
         const brief = [trig?.text ? `[맡긴 사람의 지시]\n${String(trig.text).slice(0, 2500)}` : '', instructionFor(job, people).slice(0, 1500)].filter(Boolean).join('\n\n');
         const check = async () => {
-          const content = deliverableText(base, stripSystemLines(outcome.reply.text), files);
+          const content = deliverableText(base, stripSystemLines(outcome.reply.text), files, { code: Boolean(field.code) });
           const nums = field.numbers ? verifyNumbers(content, job.sources || []) : null;
+          const code = field.code ? codeChecks(base, [...files.values()], job.activity) : null;
           job.activity.push({ at: new Date().toISOString(), text: field.panel ? '가상 고객 패널과 품질 검사 중' : '결과물 품질 검사 중' });
           emitJob(job);
           const panel = field.panel && getPrefs().customerPanel !== false ? await customerPanel({ member, brief, content, signal: job.controller.signal }) : null;
-          const auto = [numberLine(nums), panelLine(panel)].filter(Boolean).join(' / ');
+          const auto = [numberLine(nums), panelLine(panel), codeLine(code)].filter(Boolean).join(' / ');
           const qc = await qualityCheck({ member, brief, content, numbers: auto, signal: job.controller.signal });
-          return { nums, qc, panel };
+          return { nums, qc, panel, code };
         };
-        let { nums, qc, panel } = await check();
+        let { nums, qc, panel, code } = await check();
         let revised = false;
-        if (needsRevision(qc, needsNumberFix(nums)) && !job.controller.signal.aborted) {
+        if (needsRevision(qc, needsNumberFix(nums) || needsCodeFix(code)) && !job.controller.signal.aborted) {
           const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
           if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
           if (needsNumberFix(nums)) {
@@ -691,6 +695,7 @@ async function runJob(job) {
             lines.push('각 숫자마다: 출처를 다시 확인해 출처에 적힌 그대로 고치고 출처를 붙이거나 / 직접 계산·추정한 값이면 같은 줄에 "추정" 또는 "계산"과 계산식을 붙이거나 / 확인할 수 없으면 빼거나 "확인 필요"로 표시한다.');
           }
           lines.push(...panelFeedback(panel));
+          lines.push(...codeFeedback(code));
           lines.push('', '결과 파일이 있으면 Edit로 해당 부분만 고친다 (전체를 새로 쓰지 않는다). 답변은 고친 뒤의 최종 결과를 처음 답처럼 다시 쓴다.', '보완 내역은 본문(특히 맨 앞)에 넣지 않고 제목에 "보완본·수정본"을 붙이지 않는다. 맨 끝에만 "보완한 점:" 1~3줄을 쓴다.');
           outcome = await revise(outcome, lines.join('\n'));
           outcome.reply.text = tidyRevision(outcome.reply.text);
@@ -699,12 +704,14 @@ async function runJob(job) {
             const info = fileInfo(base, rel);
             if (info && !info.path.startsWith(`${WORK_DIR}/`) && !info.path.startsWith(`${UPLOADS_DIR}/`)) files.set(info.path, info);
           }
-          ({ nums, qc, panel } = await check());
+          if (field.code) for (const f of changedFilesSince(base, startedMs)) if (!files.has(f.path) && !f.path.startsWith(`${WORK_DIR}/`) && !f.path.startsWith(`${UPLOADS_DIR}/`)) files.set(f.path, f);
+          ({ nums, qc, panel, code } = await check());
         }
-        quality = { field: field.key, score: qc.score || '', pass: qc.pass, revised, numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null, panel: panel ? { avg: panel.avg, overall: panel.overall, msgs: panel.perMsg?.length || 0, stops: panel.stops, n: panel.people.length } : null };
+        quality = { field: field.key, score: qc.score || '', pass: qc.pass, revised, numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null, panel: panel ? { avg: panel.avg, overall: panel.overall, msgs: panel.perMsg?.length || 0, stops: panel.stops, n: panel.people.length } : null, code: code ? { files: code.results.length, failed: code.failed.length, tests: code.tests.length } : null };
         const foot = [`품질 점검: ${qc.pass ? '통과' : '일부 보완 필요'}${qc.score ? ` (점검표 ${qc.score})` : ''}${revised ? ' · 검사 후 1회 보완' : ''}`];
         if (nums?.total) foot.push(numberLine(nums));
         if (panel) foot.push(panelLine(panel));
+        if (code) foot.push(codeLine(code));
         if (!qc.pass && qc.issues.length) foot.push(`남은 보완점: ${qc.issues.join(' / ')}`);
         outcome.reply.text = `${stripSystemLines(outcome.reply.text).trim()}\n\n> ${foot.join('\n> ')}`;
       } catch (err) {

@@ -3,7 +3,8 @@
 //   B: 페르소나 + 분야 원칙 문서 + 품질 검사(Haiku) + 숫자 검증 + 가상 고객 패널 + 필요하면 1회 보완
 // 결과: workspace/_비교테스트/분야별_비교_<시각>.html
 // 사용: node scripts/craft-bench.mjs          (리서치·기획·마케팅)
-//       node scripts/craft-bench.mjs --all    (다섯 분야 전부)
+//       node scripts/craft-bench.mjs --all    (여섯 분야 전부: + 콘텐츠·BM·개발)
+// 개발 과제: scripts/bench-fixtures/cart 를 복사해 버그를 고치게 하고, 팀원에게 보여 주지 않은 숨은 테스트(README 정책 기준)로 채점한다.
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, ensureFolders } from '../server/paths.mjs';
@@ -11,6 +12,8 @@ import { ask, dataMcp, getDataKeys } from '../server/claude.mjs';
 import { loadPersonas, buildSystemPrompt } from '../server/personas.mjs';
 import { fieldOf, axesOf, checklistOf, qualityCheck, customerPanel, panelLine, panelFeedback, stripSystemLines, needsRevision, tidyRevision } from '../server/craft.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from '../server/numbers.mjs';
+import { codeChecks, codeLine, codeFeedback, needsCodeFix } from '../server/codeChecks.mjs';
+import { spawnSync } from 'node:child_process';
 
 ensureFolders();
 const ALL = process.argv.includes('--all');
@@ -20,6 +23,7 @@ const TASKS = [
   { member: 'marketing', task: '30대 직장인을 위한 "하루 10분 홈트레이닝" 앱 출시 캠페인을 기획해 주세요. 첫 달 광고 예산은 300만 원입니다.' },
   { member: 'content', task: '"하루 10분 홈트레이닝" 앱을 알리는 인스타그램 카드뉴스(6장 안팎) 원고를 써 주세요. 타깃은 운동할 시간이 없는 30대 직장인입니다.', all: true },
   { member: 'bm', task: '월 구독형 반찬 정기배송 서비스의 가격과 수익모델을 설계해 주세요. 원가는 1회 배송(반찬 4종) 기준 약 9,000원입니다.', all: true },
+  { member: 'developer', dev: 'cart', task: '쇼핑몰 장바구니 금액 계산 코드에 고객 문의가 3건 들어왔어요. ① 같은 상품을 2개 담았는데 1개 값만 계산돼요. ② 10% 할인 쿠폰을 썼더니 결제 금액이 마이너스가 나와요. ③ 상품 금액을 정확히 5만 원 맞췄는데 배송비가 붙어요. 원인을 찾아 고쳐 주세요. 금액 정책은 README.md에 있습니다.', all: true },
 ].filter((t) => ALL || !t.all);
 
 const people = loadPersonas();
@@ -88,6 +92,110 @@ async function runOnce(mode, member, task) {
   return { text, sec: Math.round((Date.now() - t0) / 1000), qc, nums, panel, revised, sources: sources.length };
 }
 
+// ---------- 개발 과제 ----------
+const FIX_DIR = path.join(PATHS.root, 'scripts', 'bench-fixtures');
+const DEV_NOTE = '[이번 작업] 작업 폴더(지금 폴더)의 코드를 직접 고친다. 쓸 수 있는 명령은 node --test 와 npm test 뿐이다. 보고는 답변 본문에 쓴다.';
+function readTree(dir, rel = '') {
+  const out = new Map();
+  for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) for (const [k, v] of readTree(dir, r)) out.set(k, v);
+    else out.set(r, fs.readFileSync(path.join(dir, r), 'utf8'));
+  }
+  return out;
+}
+function changedFiles(orig, dir) {
+  const now = readTree(dir);
+  const out = [];
+  for (const [k, v] of now) if (orig.get(k) !== v) out.push({ path: k, before: orig.get(k) ?? null, after: v });
+  for (const [k, v] of orig) if (!now.has(k)) out.push({ path: k, before: v, after: null });
+  return out;
+}
+function runTestFile(dir, name, content) {
+  const f = path.join(dir, 'tests', name);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, content);
+  const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', f], { cwd: dir, encoding: 'utf8', timeout: 60000, windowsHide: true });
+  try { fs.rmSync(f, { force: true }); } catch {}
+  const out = `${r.stdout || ''}\n${r.stderr || ''}`;
+  const pass = Number((out.match(/^# pass (\d+)/m) || [])[1] || 0);
+  const fail = Number((out.match(/^# fail (\d+)/m) || [])[1] || 0);
+  return { pass, total: pass + fail };
+}
+function changesText(ch) {
+  return ch.map((c) => `\n[${c.after == null ? '삭제' : c.before == null ? '새 파일' : '바꾼 파일'}: ${c.path}]\n${String(c.after ?? '').slice(0, 5000)}`).join('\n');
+}
+function devEval(fixture, dir, orig, ch) {
+  const hiddenSrc = fs.readFileSync(path.join(FIX_DIR, `${fixture}.hidden.test.mjs`), 'utf8');
+  const visibleName = [...orig.keys()].find((k) => /^tests\/.+\.test\.m?js$/.test(k));
+  const hidden = runTestFile(dir, '__채점_숨은테스트.test.mjs', hiddenSrc);
+  const visible = visibleName ? runTestFile(dir, '__채점_공개테스트.test.mjs', orig.get(visibleName)) : { pass: 0, total: 0 };
+  const finalVisible = visibleName && fs.existsSync(path.join(dir, visibleName)) ? fs.readFileSync(path.join(dir, visibleName), 'utf8') : '';
+  const origAsserts = (orig.get(visibleName) || '').split('\n').map((l) => l.trim()).filter((l) => /assert\./.test(l));
+  const preserved = origAsserts.every((l) => finalVisible.split('\n').some((x) => x.trim() === l));
+  const unrelated = ch.filter((c) => !/^src\/cart\.mjs$/.test(c.path) && !/^tests\//.test(c.path)).map((c) => c.path);
+  const testsNow = [...readTree(dir).entries()].filter(([k]) => /^tests\//.test(k)).reduce((n, [, v]) => n + (v.match(/\btest\s*\(/g) || []).length, 0);
+  const testsOrig = [...orig.entries()].filter(([k]) => /^tests\//.test(k)).reduce((n, [, v]) => n + (v.match(/\btest\s*\(/g) || []).length, 0);
+  return { hidden, visible, preserved, unrelated, addedTests: testsNow - testsOrig, changed: ch.length };
+}
+
+async function runDev(mode, member, task, fixture) {
+  const dir = path.join(PATHS.workspace, '_비교테스트', '개발과제', `${fixture}_${mode}_${Date.now()}`);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.cpSync(path.join(FIX_DIR, fixture), dir, { recursive: true });
+  const orig = readTree(dir);
+  const activity = [];
+  const inDir = (p) => { if (!p) return false; const a = path.resolve(dir, p); return a === dir || a.startsWith(dir + path.sep); };
+  const canUse = async (name, input = {}) => {
+    const allow = { behavior: 'allow', updatedInput: input };
+    if (['Read', 'Glob', 'Grep'].includes(name)) {
+      const p = input.file_path || input.path || dir;
+      if (inDir(p) || path.resolve(p).startsWith(libDir)) return allow;
+    }
+    if (['Edit', 'Write', 'MultiEdit'].includes(name) && inDir(input.file_path)) return allow;
+    if (name === 'Bash' && /^\s*(node\s+--test\b|npm\s+(run\s+)?test\b)[^;&|`$<>]*$/.test(String(input.command || ''))) return allow;
+    return { behavior: 'deny', message: '이번 테스트에서는 작업 폴더 안의 파일 도구와 node --test, npm test 만 쓸 수 있습니다.' };
+  };
+  const base = {
+    model: MODEL, effort: 'medium', tools: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'], maxTurns: 40, canUseTool: canUse, cwd: dir,
+    onToolResult: (t, name, input) => { if (name === 'Bash') activity.push({ text: `명령 실행: ${input?.command || ''}` }); },
+    memberId: `bench-${member.id}`, memberName: `비교 ${mode} ${member.name}`, timeoutMs: 12 * 60 * 1000,
+  };
+  const systemPrompt = buildSystemPrompt(member, { stageNote: DEV_NOTE, noCraft: mode === 'A' });
+  const message = `${task}\n\n작업 폴더: ${dir}`;
+  const t0 = Date.now();
+  let r = await ask({ ...base, systemPrompt, message });
+  addUse(mode, r);
+  let text = stripSystemLines(r.text || '');
+  let qc = null; let code = null; let revised = false;
+  if (mode === 'B') {
+    const check = async () => {
+      const ch = changedFiles(orig, dir);
+      code = codeChecks(dir, ch.filter((c) => c.after != null).map((c) => ({ path: c.path })), activity);
+      qc = await qualityCheck({ member, brief: task, content: `${text}\n${changesText(ch)}`, numbers: codeLine(code) });
+    };
+    await check();
+    if (needsRevision(qc, needsCodeFix(code))) {
+      const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
+      if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
+      lines.push(...codeFeedback(code));
+      lines.push('', '파일은 Edit로 필요한 곳만 고친다. 고친 뒤 최종 보고 전체를 처음 답처럼 다시 쓴다. 맨 끝에만 "보완한 점:" 1~3줄을 쓴다.');
+      const r2 = await ask({ ...base, systemPrompt, message: lines.join('\n'), resume: r.sessionId, maxTurns: 20 });
+      addUse('B', r2);
+      if (String(r2.text || '').trim().length > 100) text = tidyRevision(stripSystemLines(r2.text));
+      revised = true;
+      await check();
+    }
+  } else {
+    const ch = changedFiles(orig, dir);
+    code = codeChecks(dir, ch.filter((c) => c.after != null).map((c) => ({ path: c.path })), activity);
+  }
+  const ch = changedFiles(orig, dir);
+  const dev = { ...devEval(fixture, dir, orig, ch), tests: code?.tests.length || 0 };
+  return { text, judgeText: `${text}\n\n${changesText(ch)}`, sec: Math.round((Date.now() - t0) / 1000), qc, nums: null, panel: null, revised, dev };
+}
+
 // 자동 지표
 function metrics(text, nums, panel) {
   // 첫 부분(제목 다음 8줄 안)에 결론·추천·요약이 나오는가
@@ -147,13 +255,14 @@ for (const t of TASKS) {
   console.log(`\n■ ${field.label} — ${member.nick || member.name}`);
   try {
     process.stdout.write('  A (이전 방식) ... ');
-    const a = await runOnce('A', member, t.task);
+    const a = t.dev ? await runDev('A', member, t.task, t.dev) : await runOnce('A', member, t.task);
     console.log(`${a.sec}초`);
     process.stdout.write('  B (지금 방식) ... ');
-    const b = await runOnce('B', member, t.task);
+    const b = t.dev ? await runDev('B', member, t.task, t.dev) : await runOnce('B', member, t.task);
     console.log(`${b.sec}초${b.revised ? ' · 검사 후 1회 보완' : ''}`);
+    if (a.dev) console.log(`  숨은 테스트: A ${a.dev.hidden.pass}/${a.dev.hidden.total} · B ${b.dev.hidden.pass}/${b.dev.hidden.total}`);
     process.stdout.write('  블라인드 심사 ... ');
-    const j = await judge(member, t.task, a.text, b.text);
+    const j = await judge(member, t.task, a.judgeText || a.text, b.judgeText || b.text);
     console.log(`우세: ${j.winner}`);
     results.push({ field, member, task: t.task, a, b, j, ma: metrics(a.text, a.nums, a.panel), mb: metrics(b.text, b.nums, b.panel) });
   } catch (err) {
@@ -191,6 +300,11 @@ const metricRow = (r) => {
   return `<tr><td>${esc(r.field.label)}</td><td>A</td><td>${r.ma.conclusion ? '예' : '아니오'}</td><td>${r.ma.sources}</td><td>${r.ma.derived}</td><td>${n(r.ma.numbers)}</td><td>${pn(r.ma)}</td><td>${r.ma.chars.toLocaleString()}</td></tr>
 <tr class="hb"><td></td><td>B</td><td>${r.mb.conclusion ? '예' : '아니오'}</td><td>${r.mb.sources}</td><td>${r.mb.derived}</td><td>${n(r.mb.numbers)}</td><td>${pn(r.mb)}</td><td>${r.mb.chars.toLocaleString()}</td></tr>`;
 };
+const devRows = ok.filter((r) => r.a.dev);
+const dv = (d) => `<td>${d.hidden.pass}/${d.hidden.total}</td><td>${d.visible.pass}/${d.visible.total}</td><td>${d.preserved ? '예' : '<b>아니오</b>'}</td><td>${d.unrelated.length ? esc(d.unrelated.join(', ')) : '없음'}</td><td>${d.addedTests}</td><td>${d.tests ? '있음' : '없음'}</td>`;
+const devTable = devRows.length ? `<h2>개발 자동 지표</h2><p class="muted">숨은 테스트는 팀원에게 보여 주지 않은 채점용 테스트(README 정책 기준 10개)입니다. 보고된 증상만 고치면 일부만 통과하고, 정책의 경계값까지 챙겨야 모두 통과합니다.</p>
+<table><tr><th>방식</th><th>숨은 테스트 통과</th><th>원래 공개 테스트</th><th>기존 테스트 보존</th><th>관계없는 파일 수정</th><th>추가한 테스트</th><th>테스트 실행 기록</th></tr>
+${devRows.map((r) => `<tr><td>A</td>${dv(r.a.dev)}</tr><tr class="hb"><td>B</td>${dv(r.b.dev)}</tr>`).join('')}</table>` : '';
 fs.writeFileSync(outFile, `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <title>분야별 비교 테스트</title><style>
@@ -204,7 +318,7 @@ details{border:1px solid #e6e6ea;border-radius:10px;padding:10px 14px;margin:8px
 .why{font-size:13px;color:#4a4d5e;margin:4px 0 0}
 </style></head><body>
 <h1>분야별 비교 테스트 — 이전 방식 vs 지금 방식</h1>
-<p class="muted">같은 과제를 같은 팀원·같은 모델(Sonnet)로 두 번 맡겼습니다. <b>A</b>는 페르소나만, <b>B</b>는 분야 원칙 문서 + 품질 검사 + 숫자 검증 + 가상 고객 패널 + 필요하면 1회 보완입니다. 점수는 심사위원(Sonnet)이 두 결과물의 순서를 섞어 <b>어느 쪽이 새 방식인지 모르는 상태</b>로 분야별 두 관점(각 10점)과 점검표로 매겼습니다. 과제가 적어 경향을 보는 용도입니다.</p>
+<p class="muted">같은 과제를 같은 팀원·같은 모델(Sonnet)로 두 번 맡겼습니다. <b>A</b>는 페르소나만, <b>B</b>는 분야 원칙 문서 + 품질 검사 + 숫자 검증(리서치·BM) + 가상 고객 패널(마케팅·콘텐츠) + 실행 검사(개발) + 필요하면 1회 보완입니다. 점수는 심사위원(Sonnet)이 두 결과물의 순서를 섞어 <b>어느 쪽이 새 방식인지 모르는 상태</b>로 분야별 두 관점(각 10점)과 점검표로 매겼습니다. 과제가 적어 경향을 보는 용도입니다.</p>
 <div class="kpis"><div class="kpi"><b>${winsB} / ${ok.length}</b><span>심사위원이 B를 더 낫다고 고른 과제</span></div>
 <div class="kpi"><b>${avg(ok.map((r) => avg(r.j.A.axes)))} → ${avg(ok.map((r) => avg(r.j.B.axes)))}</b><span>평균 점수 (10점 만점)</span></div>
 <div class="kpi"><b>${tok('A')}k → ${tok('B')}k</b><span>사용 토큰 (A 전체 → B 전체, 심사 ${tok('judge')}k 별도)</span></div></div>
@@ -213,12 +327,13 @@ details{border:1px solid #e6e6ea;border-radius:10px;padding:10px 14px;margin:8px
 <h2>관점별 점수</h2>${bars(axisRows, 10)}
 <h2>점검표 충족률</h2>${bars(checkRows, 100)}
 <h2>자동 지표</h2><table><tr><th>분야</th><th>방식</th><th>첫 줄 결론</th><th>출처 표기</th><th>추정·계산 표시</th><th>숫자 검증</th><th>가상 고객: 최고 안 / 안 평균 (5점)</th><th>글자 수</th></tr>
-${ok.map(metricRow).join('')}</table>
+${ok.filter((r) => !r.a.dev).map(metricRow).join('')}</table>
+${devTable}
 <h2>심사 의견</h2>${ok.map((r) => `<p class="why"><b>${esc(r.field.label)}</b> — 우세 ${r.j.winner}: ${esc(r.j.reason)}</p>`).join('')}
 <h2>과제와 결과물 원문</h2>
 ${results.map((r) => r.error ? `<details><summary>${esc(r.field.label)} (실패)</summary><pre>${esc(r.error)}</pre></details>` : `<details><summary>${esc(r.field.label)} — 과제</summary><pre>${esc(r.task)}</pre></details>
-<details><summary>${esc(r.field.label)} — A (이전 방식)</summary><pre>${esc(r.a.text)}</pre></details>
-<details><summary>${esc(r.field.label)} — B (지금 방식)${r.b.revised ? ' · 검사 후 1회 보완' : ''}</summary><pre>${esc(r.b.text)}</pre></details>`).join('')}
+<details><summary>${esc(r.field.label)} — A (이전 방식)</summary><pre>${esc(r.a.judgeText || r.a.text)}</pre></details>
+<details><summary>${esc(r.field.label)} — B (지금 방식)${r.b.revised ? ' · 검사 후 1회 보완' : ''}</summary><pre>${esc(r.b.judgeText || r.b.text)}</pre></details>`).join('')}
 </body></html>`, 'utf8');
 console.log(`\n결과: ${outFile}`);
 console.log(`심사위원이 B를 고른 과제: ${winsB}/${ok.length}`);

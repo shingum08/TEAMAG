@@ -8,13 +8,14 @@ import { ask } from './claude.mjs';
 const LIB = path.join(PATHS.root || path.resolve(PATHS.personas, '..'), 'library', 'craft');
 
 // 역할(id 또는 base) → 분야
-const ROLE_FIELD = { researcher: 'research', market: 'research', strategist: 'plan', marketing: 'marketing', content: 'content', bm: 'bm' };
+const ROLE_FIELD = { researcher: 'research', market: 'research', strategist: 'plan', marketing: 'marketing', content: 'content', bm: 'bm', developer: 'dev' };
 export const FIELDS = {
   research: { label: '리서치·시장조사', doc: '리서치_원칙.md', numbers: true },
   plan: { label: '기획·전략', doc: '기획_원칙.md', numbers: false },
   marketing: { label: '마케팅', doc: '마케팅_원칙.md', numbers: false, panel: true },
   content: { label: '콘텐츠', doc: '콘텐츠_원칙.md', numbers: false, panel: true },
   bm: { label: '상품·BM', doc: 'BM_원칙.md', numbers: true },
+  dev: { label: '개발', doc: '개발_원칙.md', numbers: false, code: true },
 };
 
 export function fieldOf(member) {
@@ -63,12 +64,13 @@ export function craftNote(member) {
   const axes = axesOf(f).map((a) => a.split(' ')[0]).join(' · ');
   return [
     `[내 분야의 기준 — ${f.label}]`,
-    `- 결과물(보고서·기획서·카피·모델 등)을 만들기 전에 ${f.path} 를 Read로 읽고 그 기준과 골격을 따른다. 같은 대화에서 이미 읽었으면 다시 읽지 않는다.`,
+    `- 결과물(보고서·기획서·카피·모델·코드 등)을 만들기 전에 ${f.path} 를 Read로 읽고 그 기준과 골격을 따른다. 같은 대화에서 이미 읽었으면 다시 읽지 않는다.`,
     '- 제출 전에 문서 끝의 "제출 전 점검표"로 스스로 확인하고, 답변 끝에 "자체 점검: 통과 n/n — 부족한 점 1줄"을 붙인다.',
     `- 다른 팀원의 결과를 평가할 때는 두 관점으로 본다: ${axes}.`,
     ...(f.numbers ? ['- 숫자는 원칙 문서의 "숫자 표기 규칙"대로 쓴다. 결과는 자동 숫자 검증을 거친다 (조회한 자료에 없는 숫자는 "미확인"으로 표시되고, 많으면 되돌아온다).'] : []),
+    ...(f.code ? ['- 만든 코드는 자동 실행 검사(문법·링크, 작업 기록 속 테스트 실행 여부)를 거친다. 테스트는 직접 실행하고, 실행한 명령과 결과(통과 수/전체)를 보고에 그대로 쓴다.'] : []),
     '- 원칙 문서의 "치명적 실수"는 하나라도 있으면 되돌아온다. 제출 전에 특히 확인한다.',
-    '- "숫자 검증", "품질 점검", "가상 고객 패널" 줄은 시스템이 붙인다. 직접 쓰지 않는다.',
+    '- "숫자 검증", "품질 점검", "가상 고객 패널", "실행 검사" 줄은 시스템이 붙인다. 직접 쓰지 않는다.',
     '- 왜 그렇게 판단했는지 근거가 드러나게 쓴다. 일반론·교과서식 설명은 쓰지 않는다.',
     '- 첫 화면(약 15줄)에 결론과 핵심 근거, 추천 행동을 둔다. 긴 계산·표·근거 설명은 맨 뒤 "부록"으로 보내고, 같은 숫자를 여러 번 다시 쓰지 않는다 (원칙 문서의 "첫 화면과 부록").',
   ].join('\n');
@@ -254,7 +256,7 @@ export function panelFeedback(p) {
 export function stripSystemLines(text) {
   return String(text || '')
     .split('\n')
-    .filter((l) => !/^\s*(>\s*)?(\*\*)?\s*(숫자\s*검증|품질\s*점검|가상\s*고객\s*패널)\s*(\*\*)?\s*[:：(]/.test(l))
+    .filter((l) => !/^\s*(>\s*)?(\*\*)?\s*(숫자\s*검증|품질\s*점검|가상\s*고객\s*패널|실행\s*검사)\s*(\*\*)?\s*[:：(]/.test(l))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n');
 }
