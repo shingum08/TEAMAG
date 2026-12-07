@@ -280,12 +280,17 @@ export function getSession(roomId, memberId) {
 // 세션 길이(ctx_tokens): 마지막 호출에서 모델이 읽은 맥락 크기. 너무 길면 새 세션으로 바꾼다.
 try { db.exec('ALTER TABLE sessions ADD COLUMN ctx_tokens INTEGER'); } catch {}
 
-export function saveSession(roomId, memberId, { sessionId, lastSeenId, ctxTokens = null }) {
+// updated_at: 마지막으로 이 세션을 쓴 시각 (오래 쉬면 캐시가 식어 새로 시작한다). cost_total: 이 세션의 누적 비용
+try { db.exec('ALTER TABLE sessions ADD COLUMN updated_at TEXT'); } catch {}
+try { db.exec('ALTER TABLE sessions ADD COLUMN cost_total REAL'); } catch {}
+
+export function saveSession(roomId, memberId, { sessionId, lastSeenId, ctxTokens = null, costTotal = null }) {
   db.prepare(
-    `INSERT INTO sessions (room_id, member_id, session_id, last_seen_id, ctx_tokens) VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO sessions (room_id, member_id, session_id, last_seen_id, ctx_tokens, updated_at, cost_total) VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(room_id, member_id) DO UPDATE SET session_id = excluded.session_id, last_seen_id = excluded.last_seen_id,
-       ctx_tokens = COALESCE(excluded.ctx_tokens, sessions.ctx_tokens)`,
-  ).run(roomId, memberId, sessionId ?? null, lastSeenId ?? 0, ctxTokens);
+       ctx_tokens = COALESCE(excluded.ctx_tokens, sessions.ctx_tokens), updated_at = excluded.updated_at,
+       cost_total = CASE WHEN excluded.session_id IS sessions.session_id THEN COALESCE(excluded.cost_total, sessions.cost_total) ELSE excluded.cost_total END`,
+  ).run(roomId, memberId, sessionId ?? null, lastSeenId ?? 0, ctxTokens, new Date().toISOString(), costTotal);
 }
 
 // 업데이트 후 한 번: 길이를 모르는 기존 세션은 정리한다 (지난 기록은 방 대화로 다시 전달된다)
@@ -294,7 +299,7 @@ export function resetUnmeasuredSessions() {
 }
 
 export function clearSession(roomId, memberId) {
-  db.prepare('UPDATE sessions SET session_id = NULL, ctx_tokens = NULL WHERE room_id = ? AND member_id = ?').run(roomId, memberId);
+  db.prepare('UPDATE sessions SET session_id = NULL, ctx_tokens = NULL, cost_total = NULL WHERE room_id = ? AND member_id = ?').run(roomId, memberId);
 }
 
 // ---- 읽음 ----

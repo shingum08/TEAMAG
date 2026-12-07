@@ -367,8 +367,9 @@ async function route(req, res) {
             .map((a) => ({ name: String(a.name || path.basename(String(a.path || ''))), path: String(a.path || '') }))
             .filter((a) => a.path.startsWith(`${UPLOADS_DIR}/`) && fileInfo(base, a.path))
             .map((a) => ({ ...a, size: fileInfo(base, a.path).size }));
+          const unzipped = orch.withUnzipped(room, attachments);
           return sendJson(res, 200, {
-            project: projects.startKickoff(room.id, body.goal, attachments, {
+            project: projects.startKickoff(room.id, body.goal, unzipped, {
               skipQuestions: body.skipQuestions !== false,
               autoApprove: body.autoApprove === true,
             }),

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { PATHS, ensureFolders } from './paths.mjs';
+import { readGuardHooks } from './readGuard.mjs';
 
 // 팀원 능력(capabilities) → 실제로 쓸 수 있는 Claude Code 도구
 const CAPABILITY_TOOLS = {
@@ -173,6 +174,16 @@ function describeActivity(name, input = {}) {
  * @param {string} [p.cwd] 작업 폴더 (기본: workspace)
  * @param {Function} [p.onStart] 동시 실행 대기가 끝나고 실제로 시작할 때
  */
+// 이어간 세션은 total_cost_usd가 그 세션 전체의 누적값이라, 이번 호출분만 뺀다.
+// (예: 리서처 1차 $1.63 → 보완 호출이 $1.84로 찍혀 같은 비용이 두 번 합산되던 문제)
+const sessionCost = new Map(); // sessionId → 마지막 누적 비용 (이 프로세스 안에서)
+function callCost(resume, sessionId, total, resumeCost) {
+  const prev = resume ? (sessionCost.get(resume) ?? (Number(resumeCost) || 0)) : 0;
+  if (sessionId) sessionCost.set(sessionId, total);
+  if (sessionCost.size > 500) sessionCost.delete(sessionCost.keys().next().value);
+  return total >= prev ? Math.round((total - prev) * 1e6) / 1e6 : total;
+}
+
 export async function ask({
   systemPrompt,
   message,
@@ -183,6 +194,7 @@ export async function ask({
   memberId = 'unknown',
   memberName = '',
   resume,
+  resumeCost, // 이어가는 세션의 지난 누적 비용 (SDK는 이어간 세션의 비용을 누적으로 알려 준다)
   maxTurns = 40,
   timeoutMs = 15 * 60 * 1000,
   signal,
@@ -229,6 +241,8 @@ export async function ask({
         ...(mcpServers && tools.length && Object.values(mcpServers).some((x) => x.command) ? { env: { ...process.env, MCP_TIMEOUT: '120000' } } : {}),
         abortController,
         ...(resume ? { resume } : {}),
+        // 큰 파일을 통째로 읽지 못하게 막는다 (Grep + 부분 읽기로 유도)
+        ...(tools.includes('Read') ? { hooks: readGuardHooks(cwd) } : {}),
       },
     });
 
@@ -299,7 +313,8 @@ export async function ask({
         cacheReadTokens: usage.cache_read_input_tokens ?? 0,
         cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
       },
-      costUsd: result?.total_cost_usd ?? 0,
+      costUsd: callCost(resume, result?.session_id, result?.total_cost_usd ?? 0, resumeCost),
+      costTotal: result?.total_cost_usd ?? 0,
       rateLimit,
     };
 

@@ -119,7 +119,7 @@ function roster(members) {
 function attachmentNote(p) {
   const list = p?.attachments || [];
   if (!list.length) return '';
-  return `\n\n[사용자가 킥오프에 첨부한 파일]\n${list.map((a) => `- ${a.path} (${a.name})`).join('\n')}\nRead 도구로 모두 열어 내용을 확인한 뒤 판단한다. 이미지·PDF도 Read로 볼 수 있다. 파일에서 이미 알 수 있는 것은 다시 묻지 않는다.`;
+  return `\n\n[사용자가 킥오프에 첨부한 파일]\n${list.map((a) => `- ${a.path} (${a.name})${a.unzipped ? ` — zip은 서버가 ${a.unzipped.dir}/ 에 풀었다. ${a.unzipped.outline} 만 읽고 판단한다` : ''}`).join('\n')}\nRead 도구로 모두 열어 내용을 확인한 뒤 판단한다 (zip은 목차만, 100KB 넘는 파일은 필요한 부분만). 이미지·PDF도 Read로 볼 수 있다. 파일에서 이미 알 수 있는 것은 다시 묻지 않는다.`;
 }
 
 async function leaderJson(roomId, leader, note, message, { readFiles = false, effort = 'medium' } = {}) {
@@ -400,7 +400,7 @@ export function projectNote(roomId, memberId) {
   const lines = [
     `[진행 중인 프로젝트: ${p.title}]`,
     `- 브리프 전문은 방 폴더의 ${BRIEF_FILE} 파일에 있다. 모든 결과물은 브리프를 따른다.`,
-    ...(p.attachments?.length ? [`- 사용자가 킥오프에 첨부한 참고 파일: ${p.attachments.map((a) => a.path).join(', ')} (필요하면 Read로 연다)`] : []),
+    ...(p.attachments?.length ? [`- 사용자가 킥오프에 첨부한 참고 파일: ${p.attachments.map((a) => (a.unzipped ? `${a.path} (서버가 ${a.unzipped.dir}/ 에 풀어 둠, 목차 ${a.unzipped.outline} 먼저)` : a.path)).join(', ')} (필요하면 Read로 연다)`] : []),
     brief.length > 3500 ? `${brief.slice(0, 3500)}\n…(이하 ${BRIEF_FILE} 참고)` : brief,
     '',
     '[작업 보드]',
@@ -563,7 +563,7 @@ function contextBlock(p) {
     '',
     '[브리프]',
     brief.length > 4000 ? `${brief.slice(0, 4000)}\n…(전문: ${BRIEF_FILE})` : brief,
-    ...(p.attachments?.length ? ['', `[사용자 첨부] ${p.attachments.map((a) => a.path).join(', ')} (필요하면 Read)`] : []),
+    ...(p.attachments?.length ? ['', `[사용자 첨부] ${p.attachments.map((a) => (a.unzipped ? `${a.path} (서버가 ${a.unzipped.dir}/ 에 풀어 둠, 목차 ${a.unzipped.outline} 먼저)` : a.path)).join(', ')} (필요하면 Read)`] : []),
     ...(p.meetingNotes ? ['', '[회의 결정사항]', String(p.meetingNotes).slice(0, 3000)] : []),
     '',
     '[작업 보드]',

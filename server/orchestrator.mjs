@@ -19,6 +19,7 @@ import { fieldOf, qualityCheck, customerPanel, panelLine, panelFeedback, stripSy
 import { codeChecks, codeLine, codeFeedback, needsCodeFix } from './codeChecks.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
+import { ensureUnzipped } from './unzip.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
@@ -46,6 +47,12 @@ const LEADER_MAX_TURNS = 12; // 팀장의 한 번 호출 안 단계 수
 // 세션 길이 상한: 이어가던 대화가 이보다 길면 새 세션으로 시작한다 (최근 대화 30개는 방 기록으로 다시 전달).
 // 긴 세션은 짧은 요청에도 전체를 다시 읽고, 캐시가 끊기면 전체를 다시 저장해서 사용량이 크게 든다.
 export const SESSION_MAX_TOKENS = 100_000;
+// 쉬는 동안 저장해 둔 대화(캐시)는 5분 정도면 만료된다. 그 뒤에 긴 세션을 이어 붙이면 지난 대화 전체를
+// 다시 비싸게 써 넣는다 (팀장이 7.5분 기다린 뒤 21만 토큰을 Opus로 다시 넣은 일). 이럴 땐 최근 대화만 넘기고 새로 시작한다.
+export const SESSION_COLD_MS = 5 * 60 * 1000;
+export const SESSION_COLD_TOKENS = 30_000;
+// 한 요청에서 팀원에게 Opus(·Fable)를 붙이는 것은 1명까지 (팀장 자신은 별도)
+export const OPUS_PER_REQUEST = 1;
 // 팀장 모델·노력은 왼쪽 아래 팀 운영 설정을 따른다 (프로젝트에서는 승인된 모델)
 // 원칙 1: 팀장이 중심 — 기본 Opus·노력 높음 (왼쪽 아래 설정에서 바꿀 수 있다)
 const leaderChatModel = () => gradeModel(getPrefs().leaderModel) || settings.leaderModel || 'opus';
@@ -159,7 +166,7 @@ function transcriptFor(room, member, lastSeenId, hasSession) {
       m.authorKind === 'user' ? '사용자' : m.authorKind === 'system' ? '안내' : `${people[m.authorId]?.name || m.authorId}${m.authorId === member.id ? '(나)' : ''}`;
     let text = m.text.length > 2500 ? `${m.text.slice(0, 2500)}…(이하 생략)` : m.text;
     const extras = [];
-    if (m.attachments.length) extras.push(`첨부: ${m.attachments.map((a) => a.path).join(', ')}`);
+    if (m.attachments.length) extras.push(`첨부: ${m.attachments.map((a) => (a.unzipped ? `${a.path} → 서버가 ${a.unzipped.dir}/ 에 풀어 둠, 목차 ${a.unzipped.outline} (먼저 볼 것)` : a.path)).join(', ')}`);
     if (m.files.length) extras.push(`만든 파일: ${m.files.map((f) => f.path).join(', ')}`);
     const line = `[#${m.id} ${who} ${hhmm(m.createdAt)}] ${text}${extras.length ? `\n  (${extras.join(' / ')})` : ''}`;
     if (used + line.length > settings.contextChars && lines.length) {
@@ -187,6 +194,8 @@ function roomNote(room, member, roomMembers, opts = {}) {
     `- 방 폴더: ${ensureRoomDir(room)} . 이 방의 모든 파일 작업은 이 폴더 안에서 한다. 같은 방 팀원은 같은 폴더를 함께 쓴다.`,
     `- 사용자가 보낸 첨부 파일은 ${UPLOADS_DIR} 폴더에 있다. 이미지와 PDF도 Read 도구로 열어 볼 수 있다.`,
     '- 큰 파일(코드, 시안 HTML, 긴 문서)은 통째로 Read하지 않는다. 한 번 읽은 내용은 이 방에서 일할 때마다 다시 읽혀 사용량이 계속 든다. Grep으로 필요한 곳을 찾고 Read에 offset·limit을 줘서 그 부분만 본다.',
+    '- 100KB가 넘는 파일은 통째로 Read하면 막힌다(offset·limit 400줄 이하만 된다). zip 첨부는 서버가 work/src_이름/ 에 풀고 work/목차_이름.md 를 만들어 두니 직접 풀거나 목차·분할 스크립트를 만들지 않는다.',
+    '- 다른 팀원이 만든 정리 문서(인벤토리·목차·요약)가 있으면 원본 대신 그것을 기준으로 삼고, 원본은 근거를 확인할 곳만 Grep으로 본다. 같은 원본을 팀원마다 처음부터 다시 훑지 않는다.',
     caps.includes('files')
       ? `- 사용자에게 줄 최종 결과물만 ${OUTPUTS_DIR} 폴더에 알기 쉬운 한국어 이름으로 저장하고, 답변에 파일 이름을 적는다. 스크립트·변환기·미리보기·임시 파일 같은 중간 작업물은 ${WORK_DIR} 폴더에 둔다 (사용자에게 보이지 않는다). 사용자가 요청하지 않은 변환기나 미리보기는 만들지 않는다.`
       : '- 파일을 만들 수는 없다. 결과는 답변으로 준다.',
@@ -543,6 +552,11 @@ async function runJob(job) {
       job.activity.push({ at: new Date().toISOString(), text: `대화가 길어져(${Math.round(cur.ctx_tokens / 1000)}k) 새 세션으로 이어갑니다` });
       emitJob(job);
       console.log(`[세션] ${member.name} @ ${room.name}: ${cur.ctx_tokens} 토큰 → 새 세션`);
+    } else if (cur?.session_id && !job.opts.noSession && (cur.ctx_tokens || 0) > SESSION_COLD_TOKENS && cur.updated_at && Date.now() - Date.parse(cur.updated_at) > SESSION_COLD_MS) {
+      db.clearSession(room.id, member.id);
+      job.activity.push({ at: new Date().toISOString(), text: '쉬는 사이 대화 기억이 식어서 최근 대화만 넘겨 새로 시작합니다' });
+      emitJob(job);
+      console.log(`[세션] ${member.name} @ ${room.name}: ${Math.round((Date.now() - Date.parse(cur.updated_at)) / 60000)}분 쉼, ${cur.ctx_tokens} 토큰 → 새 세션`);
     }
   }
   const attempt = async (useSession) => {
@@ -565,6 +579,7 @@ async function runJob(job) {
         (delegated ? DELEGATE_MODEL : member.id === LEADER_ID ? leaderChatModel() : member.model),
       effort: o.effort || (member.id === LEADER_ID ? leaderEffort() : undefined),
       tools: o.noTools ? [] : o.tools || toolsFor(member.capabilities),
+      resumeCost: sessionId && !o.fresh ? sess?.cost_total || 0 : 0,
       maxTurns:
         o.continueTurns ||
         o.maxTurns ||
@@ -613,6 +628,7 @@ async function runJob(job) {
       merged.text = [first.reply.text, merged.text].filter(Boolean).join('\n\n');
       merged.toolCalls += first.reply.toolCalls;
       for (const k of Object.keys(merged.usage)) merged.usage[k] += first.reply.usage[k] || 0;
+      merged.costUsd = (merged.costUsd || 0) + (first.reply.costUsd || 0);
       return { reply: merged, latestId: second.latestId };
     } finally {
       job.instruction = saved.instruction;
@@ -634,6 +650,7 @@ async function runJob(job) {
       for (const k of Object.keys(second.reply.usage)) second.reply.usage[k] += first.reply.usage[k] || 0;
       second.reply.toolCalls += first.reply.toolCalls;
       if (!String(second.reply.text || '').trim()) second.reply.text = first.reply.text;
+      second.reply.costUsd = (second.reply.costUsd || 0) + (first.reply.costUsd || 0);
       return second;
     } finally {
       job.instruction = saved.instruction;
@@ -780,7 +797,7 @@ async function runJob(job) {
     });
     // 이 팀원이 실제로 본 마지막 메시지까지만 '읽음'으로 둔다.
     // (일하는 동안 다른 팀원이 올린 메시지는 다음 차례에 보이도록)
-    if (!job.opts.noSession) db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId, ctxTokens: reply.contextTokens || null });
+    if (!job.opts.noSession) db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId, ctxTokens: reply.contextTokens || null, costTotal: reply.costTotal ?? null });
     broadcast('message', msg);
     if (threadId) broadcast('thread', db.threadSummary(room.id, threadId));
     job.resultText = reply.text || '';
@@ -843,6 +860,15 @@ async function runJob(job) {
           const taken = new Set(group.map((m) => m.id));
           targets = targets.filter((t) => !taken.has(t.id));
         }
+        // Opus·Fable은 한 요청에 1명까지: 넘치면 sonnet으로 낮추고 알린다 (같은 일이 sonnet이면 사용량이 절반 정도)
+        const lowered = [];
+        for (const t of targets) {
+          const g = grades.get(t.id);
+          if (!g || !/opus|fable/.test(String(g.model))) continue;
+          if ((chain.opusUsed || 0) < OPUS_PER_REQUEST) chain.opusUsed = (chain.opusUsed || 0) + 1;
+          else { g.model = 'sonnet'; if (g.effort === 'max' || g.effort === 'xhigh') g.effort = 'high'; lowered.push(callName(t)); }
+        }
+        if (lowered.length) jamThreadNote(room.id, chain.threadId || null, `사용량을 아끼려고 ${lowered.join(', ')} 님은 Opus 대신 Sonnet으로 진행합니다 (한 요청에 Opus는 팀원 1명까지).`);
         for (const t of targets) {
           const g = grades.get(t.id);
           const child = schedule(chain, t, { reason: 'delegated', triggerId: msg.id, delegatorId: member.id, opts: g ? { model: g.model, ...(g.effort ? { effort: g.effort } : {}) } : {} });
@@ -893,6 +919,22 @@ function briefFrom(room, msg, people, extra = null) {
   return parts.join('\n').slice(0, 6000);
 }
 
+// zip 첨부는 서버가 미리 풀고 목차를 만든다 (팀원이 압축 해제·목차 스크립트를 만드느라 쓰던 사용량 0으로)
+export function withUnzipped(room, attachments = []) {
+  if (!attachments.some((a) => /\.zip$/i.test(a.path || ''))) return attachments;
+  const base = ensureRoomDir(room);
+  return attachments.map((a) => {
+    if (!/\.zip$/i.test(a.path || '')) return a;
+    try {
+      const z = ensureUnzipped(base, a.path);
+      return z ? { ...a, unzipped: z } : a;
+    } catch (err) {
+      console.warn('[zip] 풀기 실패:', a.path, err.message);
+      return a;
+    }
+  });
+}
+
 // ---------- 바깥에서 부르는 함수 ----------
 export function handleUserMessage(roomId, { text, attachments = [], threadId = null }) {
   const room = db.getRoom(roomId);
@@ -905,6 +947,7 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     threadId = root.id;
   }
 
+  attachments = withUnzipped(room, attachments);
   const msg = db.addMessage({ roomId, authorKind: 'user', text, attachments, threadId });
   broadcast('message', msg);
   if (threadId) broadcast('thread', db.threadSummary(roomId, threadId));

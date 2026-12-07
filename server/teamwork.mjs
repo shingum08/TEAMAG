@@ -53,7 +53,7 @@ export function parseGrades(text, members) {
 
 export const gradeGuide = () => [
   '- 팀원을 부를 때마다 등급을 붙인다: @이름[sonnet], 노력까지 정하려면 @이름[opus/high]. 등급을 안 붙이면 sonnet.',
-  '  · haiku: 형식 정리·요약·단순 변환 · sonnet: 일반 조사·작성·시안 (기본) · opus: 결과 품질을 좌우하는 핵심 산출물, 어려운 판단·검증',
+  '  · haiku: 형식 정리·요약·단순 변환 · sonnet: 일반 조사·작성·시안·평가 (기본) · opus: 한 요청에 팀원 1명까지만 — 결과 전체를 좌우하는 가장 어려운 판단 하나에 (2명째부터는 서버가 sonnet으로 낮춘다)',
   `  · fable: ${allowedModels().some((m) => m.key === 'fable') ? '가장 어렵고 중요한 일 하나에만 (사용량 매우 많음)' : '이 요금제에서는 쓸 수 없다 (opus로 바뀐다)'}`,
   '  · 노력: low(짧은 의견) / medium(보통) / high(꼼꼼한 결과물). 사용량은 opus·high일수록 크게 늘어난다. 필요한 곳에만 높인다.',
 ].join('\n');
