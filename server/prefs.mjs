@@ -14,6 +14,7 @@ const DEFAULTS = {
   designRelayOwnerGate: true, // 방향 스펙이 나오면 사용자에게 고르게 할지 (끄면 팀장이 고른다). 기본 켬: 사용자 취향이 최종안에서 빠지던 문제
   leaderModel: 'opus', // 팀장 모델 (팀의 중심)
   leaderEffort: 'high', // 팀장 노력
+  memberOpus: false, // 팀원에게도 Opus를 쓸지 (켜면 한 요청에 1명까지). 끄면 팀원은 Sonnet 이하 — 사용량 절약
   topicShare: true, // 새 요청을 모든 팀원이 보고 짧게 판단만 남긴다 (가벼운 모델)
   topicModel: 'haiku', // 토픽 공유에 쓰는 모델
   crossComments: true, // 결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 반영한다
@@ -56,7 +57,7 @@ export function setPrefs(patch = {}) {
   if (['opus', 'sonnet', 'fable'].includes(patch.leaderModel)) next.leaderModel = patch.leaderModel;
   if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.leaderEffort)) next.leaderEffort = patch.leaderEffort;
   if (['haiku', 'sonnet'].includes(patch.topicModel)) next.topicModel = patch.topicModel;
-  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
+  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'memberOpus']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
   ensureFolders();
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
   cache = next;

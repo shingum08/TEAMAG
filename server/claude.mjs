@@ -195,6 +195,7 @@ export async function ask({
   memberName = '',
   resume,
   resumeCost, // 이어가는 세션의 지난 누적 비용 (SDK는 이어간 세션의 비용을 누적으로 알려 준다)
+  readBudget, // 이 호출에서 큰 파일을 읽을 수 있는 총 글자 수 (없으면 기본값)
   maxTurns = 40,
   timeoutMs = 15 * 60 * 1000,
   signal,
@@ -242,7 +243,7 @@ export async function ask({
         abortController,
         ...(resume ? { resume } : {}),
         // 큰 파일을 통째로 읽지 못하게 막는다 (Grep + 부분 읽기로 유도)
-        ...(tools.includes('Read') ? { hooks: readGuardHooks(cwd) } : {}),
+        ...(tools.includes('Read') ? { hooks: readGuardHooks(cwd, readBudget ? { budget: readBudget } : {}) } : {}),
       },
     });
 

@@ -52,7 +52,9 @@ export const SESSION_MAX_TOKENS = 100_000;
 export const SESSION_COLD_MS = 5 * 60 * 1000;
 export const SESSION_COLD_TOKENS = 30_000;
 // 한 요청에서 팀원에게 Opus(·Fable)를 붙이는 것은 1명까지 (팀장 자신은 별도)
-export const OPUS_PER_REQUEST = 1;
+// 기본은 0명: 탐색이 많은 팀원이 Opus면 사용량이 두 배 가까이 된다 (재실행에서 개발 팀원 Opus가 전체의 41%).
+// 팀 운영 설정의 '팀원도 Opus 쓰기'를 켜면 1명까지.
+export const opusPerRequest = () => (getPrefs().memberOpus ? 1 : 0);
 // 팀장 모델·노력은 왼쪽 아래 팀 운영 설정을 따른다 (프로젝트에서는 승인된 모델)
 // 원칙 1: 팀장이 중심 — 기본 Opus·노력 높음 (왼쪽 아래 설정에서 바꿀 수 있다)
 const leaderChatModel = () => gradeModel(getPrefs().leaderModel) || settings.leaderModel || 'opus';
@@ -500,7 +502,18 @@ function afterReturned(chain, delegator, triggerId, waitedFor) {
 }
 
 // ---------- 품질 검사 보조 ----------
-const REVISE_MAX_TURNS = 10;
+const REVISE_MAX_TURNS = 6;
+const REVIEW_MAX_TURNS = 25;
+// 보완은 이미 읽은 내용으로 고치는 일이다: 웹·명령은 빼고, 큰 파일 읽기 총량도 작게 (보완 한 번에 $2.4가 들던 일)
+const REVISE_DROP_TOOLS = ['WebSearch', 'WebFetch', 'Bash'];
+const REVISE_READ_BUDGET = 60_000;
+// 기존 결과물을 검토·평가하는 일인지 (분야 점검표는 '새로 만드는 일' 기준이라 검토 보고서엔 잘 맞지 않는다)
+export function isReviewTask(text) {
+  const t = String(text || '');
+  const review = (t.match(/검토|평가|피드백|리뷰|점검|진단|개선\s*사항|개선점|확인해\s*주|봐\s*주/g) || []).length;
+  const make = (t.match(/만들어|작성해|써\s*주|기획안|초안|시안|카피|콘텐츠를|랜딩을|페이지를/g) || []).length;
+  return review >= 2 && review > make;
+}
 const SOURCE_TOOLS = /^(WebSearch|WebFetch|mcp__(kosis|dart|law)__)/;
 const SOURCE_CAP = 600 * 1024;
 function collectSource(job, base, text, name, input) {
@@ -578,13 +591,17 @@ async function runJob(job) {
         projectModelFor(room.id, member.id) ||
         (delegated ? DELEGATE_MODEL : member.id === LEADER_ID ? leaderChatModel() : member.model),
       effort: o.effort || (member.id === LEADER_ID ? leaderEffort() : undefined),
-      tools: o.noTools ? [] : o.tools || toolsFor(member.capabilities),
+      tools: o.noTools ? [] : (o.tools || toolsFor(member.capabilities)).filter((t) => !(o.dropTools || []).includes(t)),
+      readBudget: o.readBudget,
       resumeCost: sessionId && !o.fresh ? sess?.cost_total || 0 : 0,
       maxTurns:
         o.continueTurns ||
         o.maxTurns ||
         // 팀장(Opus·높음)은 판단과 정리가 일이라 단계를 짧게 묶는다 — 파일을 오래 뒤지면 사용량이 크게 는다
-        (member.id === LEADER_ID ? LEADER_MAX_TURNS : member.capabilities.includes('shot') || member.capabilities.includes('code') ? HEAVY_MAX_TURNS : delegated ? DELEGATE_MAX_TURNS : undefined),
+        (member.id === LEADER_ID ? LEADER_MAX_TURNS
+          // 검토·평가는 읽고 판단하는 일이라 단계를 줄인다 (단계마다 쌓인 대화를 다시 읽는다)
+          : member.capabilities.includes('shot') || member.capabilities.includes('code') ? (delegated && isReviewTask(job.instruction) ? REVIEW_MAX_TURNS : HEAVY_MAX_TURNS)
+          : delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
       ...(mcpFor(member) && !o.noTools && !o.tools ? { mcpServers: mcpFor(member) } : {}),
       onStart: () => {
@@ -643,7 +660,7 @@ async function runJob(job) {
     const sess = first.reply.sessionId;
     const saved = { instruction: job.instruction, opts: job.opts };
     job.instruction = note;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, continueTurns: REVISE_MAX_TURNS };
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, continueTurns: REVISE_MAX_TURNS, dropTools: REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
@@ -718,7 +735,10 @@ async function runJob(job) {
         };
         let { nums, qc, panel, code } = await check();
         let revised = false;
-        if (needsRevision(qc, needsNumberFix(nums) || needsCodeFix(code)) && !job.controller.signal.aborted) {
+        // 검토·평가 보고서는 점검표가 맞지 않아 보완해도 얻는 게 적다 → 숫자·코드·치명적 문제가 있을 때만 보완한다
+        const reviewOnly = isReviewTask(job.instruction) && !qc?.fatal && !needsNumberFix(nums) && !needsCodeFix(code);
+        if (reviewOnly && needsRevision(qc, false)) job.activity.push({ at: new Date().toISOString(), text: `품질 검사 ${qc?.score || ''} — 검토 보고서라 보완은 건너뜁니다 (사용량 절약)` });
+        if (!reviewOnly && needsRevision(qc, needsNumberFix(nums) || needsCodeFix(code)) && !job.controller.signal.aborted) {
           const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
           if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
           if (needsNumberFix(nums)) {
@@ -865,10 +885,10 @@ async function runJob(job) {
         for (const t of targets) {
           const g = grades.get(t.id);
           if (!g || !/opus|fable/.test(String(g.model))) continue;
-          if ((chain.opusUsed || 0) < OPUS_PER_REQUEST) chain.opusUsed = (chain.opusUsed || 0) + 1;
+          if ((chain.opusUsed || 0) < opusPerRequest()) chain.opusUsed = (chain.opusUsed || 0) + 1;
           else { g.model = 'sonnet'; if (g.effort === 'max' || g.effort === 'xhigh') g.effort = 'high'; lowered.push(callName(t)); }
         }
-        if (lowered.length) jamThreadNote(room.id, chain.threadId || null, `사용량을 아끼려고 ${lowered.join(', ')} 님은 Opus 대신 Sonnet으로 진행합니다 (한 요청에 Opus는 팀원 1명까지).`);
+        if (lowered.length) jamThreadNote(room.id, chain.threadId || null, `사용량을 아끼려고 ${lowered.join(', ')} 님은 Opus 대신 Sonnet으로 진행합니다${opusPerRequest() ? ' (한 요청에 Opus는 팀원 1명까지)' : ' (팀 운영 설정에서 \'팀원도 Opus 쓰기\'를 켜면 1명까지 Opus)'}.`);
         for (const t of targets) {
           const g = grades.get(t.id);
           const child = schedule(chain, t, { reason: 'delegated', triggerId: msg.id, delegatorId: member.id, opts: g ? { model: g.model, ...(g.effort ? { effort: g.effort } : {}) } : {} });
