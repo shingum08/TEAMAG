@@ -11,7 +11,7 @@ const DEFAULTS = {
   designJamMode: 'relay', // 'relay' = 하나의 시안을 함께 고쳐 가기, 'bakeoff' = 각자 시안 → 비평 → 통합
   designRelayRounds: 2, // 함께 만들기 라운드 수 1~3 (고칠 것이 없으면 일찍 끝난다)
   designRelayAdvisers: 2, // 라운드마다 코멘트하는 조언자 수 1~2
-  designRelayOwnerGate: false, // 방향 스펙이 나오면 사용자에게 고르게 할지 (끄면 팀장이 고른다)
+  designRelayOwnerGate: true, // 방향 스펙이 나오면 사용자에게 고르게 할지 (끄면 팀장이 고른다). 기본 켬: 사용자 취향이 최종안에서 빠지던 문제
   leaderModel: 'opus', // 팀장 모델 (팀의 중심)
   leaderEffort: 'high', // 팀장 노력
   topicShare: true, // 새 요청을 모든 팀원이 보고 짧게 판단만 남긴다 (가벼운 모델)

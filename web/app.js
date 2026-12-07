@@ -553,17 +553,20 @@
     document.getElementById('navTeam').classList.toggle('active', state.view === 'team');
     if (state.view === 'team') {
       const hidden = (state.allMembers || []).filter((m) => m.hidden);
+      const sel = state.byId[state.profileId] && !state.byId[state.profileId].hidden ? state.byId[state.profileId] : state.members[0];
+      if (sel) state.profileId = sel.id;
       main.innerHTML = `<div class="room-head team-head"><button class="icon-btn back-btn" data-back type="button" aria-label="뒤로">‹</button>
-        <div class="title"><h2>팀원 <span class="count">${state.members.length}</span></h2><div class="sub">경력과 일하는 방식이 다른 AI 동료들. 이름이나 역할로 @멘션해 부를 수 있어요.</div></div>
-        <div class="head-actions"><button class="btn primary" data-persona-new type="button">＋ 팀원 추가</button></div></div>
-        <div class="team-scroll"><div class="member-grid">
-          <button class="mcard add-card" data-persona-new type="button"><span class="plus">＋</span><b>새 팀원 만들기</b>
-            <span class="muted">역할 틀을 고르거나 원하는 역할을 직접 만들어요<br>예: 미니멀 디자이너 · 브랜드 디자이너 · 리뷰 분석가</span></button>
-          ${state.members.map(memberCardHtml).join('')}
-        </div>
+        <div class="title"><h2>팀원 <span class="count">${state.members.length}</span></h2><div class="sub">얼굴을 누르면 그 팀원이 해 온 일을 볼 수 있어요.</div></div>
+        <div class="head-actions"><button class="btn primary" data-persona-new type="button">＋ 새 팀원</button></div></div>
+        <div class="team-scroll">
+          <div class="pick-row" role="tablist" aria-label="팀원 고르기">${state.members.map((m) => `<button type="button" role="tab" class="pick-m ${m.id === state.profileId ? 'on' : ''}" data-profile="${esc(m.id)}" aria-selected="${m.id === state.profileId}" title="${esc(dn(m))} · ${esc(m.role)}">${avatarHtml(m, 'lg')}<span>${esc(dn(m))}</span></button>`).join('')}
+            <button type="button" class="pick-m add" data-persona-new><span class="pick-plus" aria-hidden="true">＋</span><span>새 팀원</span></button></div>
+          <div id="profSlot">${sel ? profileHtml(sel, state.profiles?.[sel.id]) : ''}</div>
         ${hidden.length ? `<h3 class="hidden-title">숨긴 팀원 · ${hidden.length}</h3><div class="member-grid">${hidden.map((m) => `<article class="mcard dim" style="--c:${esc(m.color)}">
           <div class="mcard-top">${avatarHtml(m, 'xl')}<div class="mcard-title"><h4>${esc(dn(m))}</h4><p>${esc(m.nick ? `${m.name} · ${m.role}` : m.role)}</p></div></div>
           <div class="mcard-foot"><button class="btn small soft" data-persona-show="${esc(m.id)}" type="button">다시 보이기</button></div></article>`).join('')}</div>` : ''}</div>`;
+      bindSpot(main);
+      if (sel) loadProfile(sel.id);
       return;
     }
     const r = room();
@@ -583,6 +586,7 @@
       <div id="approvalSlot" class="${state.tab === 'chat' ? '' : 'hidden'}"></div>
       <div class="working ${state.tab === 'chat' ? '' : 'hidden'}" id="working"></div>
       <aside class="thread-panel hidden" id="threadPanel" aria-label="스레드"></aside>
+      <aside class="stage-panel hidden" id="stagePanel" aria-label="결과물"></aside>
       <div class="composer ${state.tab === 'chat' ? '' : 'hidden'}" id="composer">
         <div class="mention-pop hidden" id="mentionPop"></div>
         <div class="composer-box">
@@ -645,6 +649,215 @@
     </article>`;
   }
 
+  // ── 팀원 프로필 (대안_그래픽디자이너 시안: 어두운 무대 + 커서를 따라가는 빛) ──
+  function bindSpot(scope) {
+    (scope || document).querySelectorAll('.spot').forEach((el) => {
+      if (el._spot) return;
+      el._spot = true;
+      el.addEventListener('pointermove', (e) => {
+        const r = el.getBoundingClientRect();
+        el.style.setProperty('--mx', `${e.clientX - r.left}px`);
+        el.style.setProperty('--my', `${e.clientY - r.top}px`);
+      });
+    });
+  }
+  async function loadProfile(id) {
+    try {
+      const p = await api(`/api/members/${encodeURIComponent(id)}/profile`);
+      state.profiles = { ...(state.profiles || {}), [id]: p };
+      const slot = $('profSlot');
+      if (slot && state.view === 'team' && state.profileId === id && state.byId[id]) {
+        slot.innerHTML = profileHtml(state.byId[id], p);
+        bindSpot(slot);
+      }
+    } catch (err) { /* 기록을 못 불러와도 프로필은 보인다 */ }
+  }
+  const mixHex = (a, b, t) => {
+    const p = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+    const x = p(a); const y = p(b);
+    return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('')}`;
+  };
+  function workKind(path) {
+    if (/\.(csv|xlsx?|tsv)$/i.test(path)) return ['table', '표'];
+    if (/\.(pptx?|key)$/i.test(path)) return ['banner', '발표'];
+    if (/\.(json|m?js|ts|py|css|sh|bat)$/i.test(path)) return ['shot', '코드'];
+    if (/\.(svg|png|jpe?g|gif|webp)$/i.test(path)) return ['card', '이미지'];
+    return ['doc', '문서'];
+  }
+  function workArt(kind, a) {
+    const w = '#FFFDF9';
+    const paper = `<rect x="16" y="16" width="68" height="92" rx="4" fill="${w}"/>`;
+    const L = (y, wd, c = '#D9D2C4') => `<rect x="24" y="${y}" width="${wd}" height="4" rx="2" fill="${c}"/>`;
+    if (kind === 'doc') return paper + `<rect x="24" y="24" width="32" height="6" rx="3" fill="${a}"/>` + L(40, 52) + L(48, 46) + L(56, 52) + L(64, 38) + L(76, 52) + L(84, 44);
+    if (kind === 'table') return paper + [0, 1, 2, 3, 4].map((i) => `<rect x="24" y="${26 + i * 14}" width="52" height="10" rx="2" fill="${i ? '#EFEAE0' : a}"/>`).join('') + '<path d="M44 26 V92 M60 26 V92" stroke="#fff" stroke-width="2"/>';
+    if (kind === 'banner') return `<rect x="8" y="30" width="84" height="56" rx="5" fill="${a}"/><circle cx="72" cy="58" r="18" fill="#fff" opacity=".28"/><rect x="16" y="46" width="34" height="8" rx="2" fill="#fff"/><rect x="16" y="60" width="24" height="4" rx="2" fill="#fff" opacity=".7"/>`;
+    if (kind === 'card') return `<rect x="12" y="12" width="76" height="96" rx="6" fill="${a}"/><circle cx="62" cy="44" r="22" fill="#fff" opacity=".3"/><rect x="20" y="76" width="44" height="8" rx="2" fill="#fff"/>`;
+    return `<rect x="10" y="22" width="80" height="78" rx="6" fill="${w}"/><rect x="10" y="22" width="80" height="12" rx="6" fill="${a}"/><rect x="18" y="44" width="40" height="4" rx="2" fill="${a}"/><rect x="24" y="54" width="46" height="4" rx="2" fill="#D9D2C4"/><rect x="24" y="64" width="34" height="4" rx="2" fill="#D9D2C4"/><rect x="18" y="74" width="28" height="4" rx="2" fill="${a}"/>`;
+  }
+  function workTileHtml(w, m, i) {
+    const name = baseName(w.path);
+    const c = m.color || '#7456E8';
+    let media;
+    if (isHtml(w.path)) media = `<div class="wt-frame"><iframe src="${fileUrl(w.roomId, w.path)}" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="${esc(name)} 미리보기" scrolling="no"></iframe></div>`;
+    else if (isImage(w.path)) media = `<img src="${fileUrl(w.roomId, w.path)}" alt="" loading="lazy">`;
+    else {
+      const [k] = workKind(w.path);
+      media = `<div class="wt-art" style="background:linear-gradient(${150 + i * 23}deg,${mixHex(c, '#FFFFFF', 0.55)},${mixHex(c, '#1F1633', 0.25)})"><svg viewBox="0 0 100 125" preserveAspectRatio="xMidYMid meet" aria-hidden="true">${workArt(k, mixHex(c, '#1F1633', 0.1))}</svg></div>`;
+    }
+    const kindLabel = isHtml(w.path) ? '화면' : workKind(w.path)[1];
+    const room = state.rooms.find((r) => r.id === w.roomId);
+    return `<button type="button" class="wtile" data-preview="${esc(w.path)}" data-preview-room="${esc(w.roomId)}" title="${esc(w.path)}">${media}
+      <span class="wt-cap">${esc(name)}<small>${kindLabel}${room ? ` · ${esc(room.name)}` : ''}</small></span></button>`;
+  }
+  function profileHtml(m, p) {
+    const busy = (state.jobs ? Object.values(state.jobs) : []).find((j) => j.memberId === m.id && ['running', 'queued'].includes(j.status));
+    const stat = (label, v, hint) => `<div class="pstat" title="${esc(hint)}"><span>${label}</span><div class="b"><i style="width:${v}%"></i></div><b>${v}</b></div>`;
+    const stats = !p ? '<p class="pstat-note">기록을 불러오는 중…</p>'
+      : p.checked ? stat('품질 통과', p.passRate, `품질 검사를 받은 결과물 ${p.checked}개 중 최종 통과 비율`)
+        + stat('한 번에', p.firstPassRate, '보완 없이 첫 검사에서 통과한 비율')
+        + (p.checklist != null ? stat('체크리스트', p.checklist, '분야 체크리스트 평균 충족률') : '')
+      : '<p class="pstat-note">아직 품질 검사를 거친 결과물이 없어요. 기획·마케팅·콘텐츠·개발 같은 일을 맡기면 여기에 쌓여요.</p>';
+    const intro = m.bio || m.perspective || m.style || '';
+    const works = p?.works || [];
+    const groupRoom = state.rooms.find((r) => r.id === 'team-all') || state.rooms.find((r) => r.kind === 'group' && r.memberIds.includes(m.id));
+    return `<div class="prof">
+      <section class="phero spot" aria-label="${esc(dn(m))} 프로필">
+        <div class="pedestal">${avatarHtml(m, 'hero')}</div>
+        <h2>${esc(dn(m))}<span class="pchip ${busy ? 'on' : ''}">${busy ? esc(busy.activity?.[busy.activity.length - 1]?.text?.slice(0, 18) || '작업 중') : '대기 중'}</span></h2>
+        <div class="prole">${esc(m.nick ? `${m.name} · ${m.role}` : m.role)}</div>
+        ${intro ? `<q>${esc(intro)}</q>` : ''}
+        <div class="pstats">${stats}</div>
+        <div class="pnums"><div><strong>${p ? p.done : '–'}</strong>완료한 일</div><div><strong>${p ? p.files : '–'}</strong>만든 결과물</div><div><strong>${p ? p.rooms : '–'}</strong>함께한 방</div></div>
+        <div class="pacts">
+          ${groupRoom ? `<button class="btn primary" data-assign="${esc(m.id)}" data-assign-room="${esc(groupRoom.id)}" type="button">${esc(dn(m))}에게 일 맡기기</button>` : ''}
+          <button class="btn on-dark" data-open-dm="${esc(m.id)}" type="button">대화하기</button>
+          <button class="btn on-dark ghost" data-persona-edit="${esc(m.id)}" type="button">프로필 편집</button>
+        </div>
+      </section>
+      <section class="pside">
+        <h3>결과물<small>${p ? (works.length ? `최근 ${works.length}개` : '') : ''}</small></h3>
+        ${!p ? '<div class="pworks-empty">불러오는 중…</div>'
+          : works.length ? `<div class="pworks">${works.map((w, i) => workTileHtml(w, m, i)).join('')}</div>`
+          : `<div class="pworks-empty">아직 ${esc(dn(m))} 님이 만든 파일이 없어요.</div>`}
+        <dl class="pinfo">
+          ${m.style ? `<div><dt>일하는 방식</dt><dd>${esc(m.style)}</dd></div>` : ''}
+          ${m.perspective && m.perspective !== intro ? `<div><dt>관점</dt><dd>${esc(m.perspective)}</dd></div>` : ''}
+          <div><dt>말투</dt><dd>${esc(m.tone || '')}</dd></div>
+          <div><dt>할 수 있는 일</dt><dd class="cap-list">${(m.capabilities || []).map((c) => `<span class="cap-chip">${CAP_ICON[c] || ''}${CAP_LABEL[c] || esc(c)}</span>`).join('') || '<span class="muted">대화만</span>'}</dd></div>
+          <div><dt>모델</dt><dd>${MODEL_LABEL[modelKey(m.model)] || esc(m.model || '')}</dd></div>
+        </dl>
+      </section>
+    </div>`;
+  }
+
+  // ── 결과물 카드 (최종_디자인 시안의 .stage): 이 방의 최신 결과물을 오른쪽에 ──
+  // ≥1360px 432px · 1100~1359px 360px 로 늘 보이고, 그보다 좁으면 머리줄 [결과물] 버튼으로 연다.
+  // 스레드와 같이 열지 않는다 (스레드가 열리면 잠시 숨긴다).
+  state.stagePref = state.stagePref || {};
+  function stageFile(roomId) {
+    // 최근 메시지부터: 최종본 > 화면(HTML)·이미지 > 그 밖의 파일. 최종본·화면은 최근 20개 메시지 안에서 찾는다.
+    const list = (state.messages[roomId] || []).filter((m) => m.authorKind === 'agent' && (m.files || []).some((f) => !/(^|\/)(uploads|\.work)\//.test(f.path)));
+    if (!list.length) return null;
+    const recent = list.slice(-20).reverse();
+    const filesOf = (m) => m.files.filter((f) => !/(^|\/)(uploads|\.work)\//.test(f.path));
+    for (const test of [(f, m) => fileStage(f, m).key === 'final', (f) => isHtml(f.path) || isImage(f.path)]) {
+      for (const m of recent) {
+        const f = filesOf(m).find((x) => test(x, m));
+        if (f) return { f, m, count: filesOf(m).length };
+      }
+    }
+    const m = recent[0];
+    return { f: filesOf(m)[0], m, count: filesOf(m).length };
+  }
+  const stageWide = () => window.innerWidth >= 1100;
+  function stageShown(roomId) {
+    if (!stageFile(roomId) || state.tab !== 'chat' || state.view !== 'chat') return false;
+    const pref = state.stagePref[roomId];
+    return pref === undefined ? stageWide() : pref;
+  }
+  function renderStage() {
+    const panel = $('stagePanel');
+    const main = $('main');
+    if (!panel || !main) return;
+    const r = room();
+    const show = r && stageShown(r.id) && !state.thread;
+    main.classList.toggle('stage-open', Boolean(show));
+    main.classList.toggle('stage-drawer', Boolean(show) && !stageWide());
+    const btn = main.querySelector('[data-stage-toggle]');
+    if (btn) { btn.classList.toggle('on', Boolean(show)); btn.setAttribute('aria-pressed', String(Boolean(show))); }
+    if (!show) { panel.classList.add('hidden'); panel.innerHTML = ''; return; }
+    const { f, m, count } = stageFile(r.id);
+    const top = $('messages')?.offsetTop || 64;
+    panel.style.top = window.innerWidth > 860 ? `${top}px` : '0px';
+    const name = baseName(f.path);
+    const author = state.byId[m.authorId];
+    const makers = [...new Set([m.authorId, ...(m.thread?.authors || [])])].filter((a) => a && a !== 'null' && state.byId[a]);
+    const live = activeJobsIn(r.id).filter((j) => j.status === 'running');
+    const kind = isHtml(f.path) ? '화면' : isImage(f.path) ? '이미지' : workKind(f.path)[1];
+    const st = fileStage(f, m);
+    const media = isHtml(f.path)
+      ? `<div class="sg-frame"><iframe src="${fileUrl(r.id, f.path)}" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="${esc(name)} 미리보기" scrolling="no"></iframe></div>`
+      : isImage(f.path) ? `<div class="sg-frame img"><img src="${fileUrl(r.id, f.path)}" alt="${esc(name)}"></div>`
+      : `<div class="sg-frame art" style="background:linear-gradient(150deg,${mixHex(author?.color || '#7456E8', '#FFFFFF', 0.55)},${mixHex(author?.color || '#7456E8', '#1F1633', 0.25)})"><svg viewBox="0 0 100 125" aria-hidden="true">${workArt(workKind(f.path)[0], mixHex(author?.color || '#7456E8', '#1F1633', 0.1))}</svg></div>`;
+    const prev = panel.querySelector('.sg-frame iframe')?.getAttribute('src');
+    const html = `<div class="stage">
+      <div class="sg-top"><span class="sg-tag">${st.label} · ${kind}</span>${!stageWide() || window.innerWidth <= 860 ? '<button class="icon-btn" data-stage-close type="button" aria-label="결과물 닫기">✕</button>' : '<button class="icon-btn" data-stage-close type="button" aria-label="결과물 접기" title="접기">›</button>'}</div>
+      <h3 title="${esc(f.path)}">${esc(name.replace(/\.[^.]+$/, ''))}</h3>
+      <div class="sg-sub">${esc(dn(author) || '')} · ${esc(timeText(m.createdAt, true))}${count > 1 ? ` · 파일 ${count}개 중 하나` : ''}</div>
+      <button type="button" class="sg-view" data-preview="${esc(f.path)}" data-preview-room="${esc(r.id)}" aria-label="${esc(name)} 크게 보기">${media}
+        ${live.length ? `<span class="sg-live"><i></i>${esc(dn(state.byId[live[0].memberId]) || live[0].memberName)} 작업 중${live.length > 1 ? ` 외 ${live.length - 1}명` : ''}</span>` : ''}</button>
+      ${makers.length ? `<div class="sg-makers"><span class="tc-stack">${makers.slice(0, 5).map((id) => avatarHtml(state.byId[id], 'sm')).join('')}</span><span><b>만든 사람</b> ${makers.slice(0, 3).map((id) => esc(dn(state.byId[id]))).join(', ')}${makers.length > 3 ? ` 외 ${makers.length - 3}명` : ''}</span></div>` : ''}
+      <div class="sg-acts"><button class="btn" type="button" data-preview="${esc(f.path)}" data-preview-room="${esc(r.id)}">미리 보기</button>
+        <button class="btn primary" type="button" data-stage-fix="${esc(m.authorId || '')}" data-stage-name="${esc(name)}">수정 요청</button></div>
+    </div>`;
+    // 같은 파일이면 iframe을 다시 불러오지 않는다 (깜빡임 방지)
+    if (prev && prev === fileUrl(r.id, f.path) && panel.dataset.key === `${f.path}|${live.length}|${makers.length}`) return;
+    panel.dataset.key = `${f.path}|${live.length}|${makers.length}`;
+    panel.innerHTML = html;
+    panel.classList.remove('hidden');
+    fitStage();
+  }
+  function fitStage() {
+    const fr = document.querySelector('.sg-frame:not(.img):not(.art)');
+    if (fr) fr.style.setProperty('--sg-s', String(fr.clientWidth / 1440));
+  }
+  addEventListener('resize', () => { if (state.view === 'chat' && $('stagePanel')) renderStage(); });
+
+  // ── 빈 방 화면: 팀이 자리에 앉아 기다린다 ──
+  function emptyRoomHtml(r) {
+    const members = roomMembers(r);
+    if (r.kind === 'group') {
+      const leader = members.find((m) => m.id === 'leader') || members[0];
+      const others = members.filter((m) => m !== leader);
+      const scene = [others[0], leader, others[1]].filter(Boolean);
+      const sugg = [
+        ['앱 기획 시작하기', '시장 조사부터 메인 화면 시안까지', '재즈 즉흥연주 연습 앱 기획을 시작해줘. 시장 조사와 메인 화면 시안까지'],
+        ['카드뉴스 만들기', '문구·디자인·검수까지 한 번에', '신제품 런칭 카드뉴스 5장 만들어줘. 제품: '],
+        ['사이트 첫 화면 점검', '고칠 점과 개선 시안', '이 사이트 첫 화면에서 고칠 점을 찾고 개선 시안을 만들어줘: '],
+      ];
+      return `<div class="room-empty">
+        <div class="re-scene" aria-hidden="true"><div class="re-floor"></div>${scene.map((m) => avatarHtml(m, 'scene')).join('')}<div class="re-desk"></div></div>
+        <h2>팀이 자리에 앉았어요</h2>
+        <p class="re-lead">무엇을 만들어 볼까요? 한 줄만 써 주시면 ${esc(dn(leader))} 님이 팀원에게 나눠 맡겨요.</p>
+        <div class="re-sugg">${sugg.map(([b, sm, t]) => `<button type="button" data-suggest="${esc(t)}"><b>${b}</b><small>${sm}</small></button>`).join('')}</div>
+        <div class="re-wait" aria-label="대기 중인 팀원 ${members.length}명">${members.map((m) => avatarHtml(m, 'md')).join('')}</div>
+        <div class="re-cap">${members.length}명 모두 대기 중이에요 · @이름으로 한 사람을 바로 부를 수도 있어요</div>
+      </div>`;
+    }
+    const m = members[0];
+    const sugg = [
+      ['자기소개 듣기', '맡길 수 있는 일을 알려줘요', '자기소개와 내가 맡길 수 있는 일을 알려줘'],
+      ['아이디어 검토', `${m?.role || '전문가'} 관점에서`, '내 아이디어를 검토해줘: '],
+      ['이번 주 할 일', '같이 할 일을 정리해요', '이번 주에 너와 같이 할 일을 정리해줘'],
+    ];
+    return `<div class="room-empty">
+      <div class="re-scene one" aria-hidden="true"><div class="re-floor"></div>${m ? avatarHtml(m, 'scene') : ''}<div class="re-desk"></div></div>
+      <h2>${esc(dn(m) || r.name)} 님이 기다리고 있어요</h2>
+      <p class="re-lead">${esc(m?.role || '')}</p>
+      <div class="re-sugg">${sugg.map(([b, sm, t]) => `<button type="button" data-suggest="${esc(t)}"><b>${b}</b><small>${esc(sm)}</small></button>`).join('')}</div>
+    </div>`;
+  }
+
   function renderHeader() {
     const head = $('roomHead');
     const r = room();
@@ -664,12 +877,14 @@
         ${r.kind === 'group' ? `<button class="tab ${state.tab === 'project' ? 'active' : ''}" data-tab="project" type="button">프로젝트${projectActive(p) ? '<span class="tab-dot"></span>' : ''}</button>` : ''}
       </div>
       <div class="head-actions">
+        ${state.tab === 'chat' && stageFile(r.id) ? `<button class="btn stage-btn ${stageShown(r.id) && !state.thread ? 'on' : ''}" data-stage-toggle type="button" aria-pressed="${stageShown(r.id) && !state.thread}" title="이 방의 최신 결과물">결과물</button>` : ''}
         ${running || projectWorking(p) ? `<button class="btn stop" data-stop type="button">작업 중단${running ? ` (${running})` : ''}</button>` : ''}
         ${r.kind === 'group' && !projectActive(p) ? '<button class="btn primary" data-kickoff type="button" title="각 파트가 질문하고, 팀장이 계획과 모델 배정을 짠 뒤 승인받고 시작합니다">킥오프</button>' : ''}
         ${r.kind === 'group' ? '<button class="btn" data-manage type="button">방 설정</button>' : '<button class="btn" data-reset type="button" title="이 팀원이 이전 대화를 잊고 새로 시작합니다">새 대화</button>'}
       </div>`;
     renderCrew();
     renderBand();
+    renderStage();
   }
 
   // 팀원 줄: 그룹 방 위쪽에 얼굴과 지금 상태. 누르면 그 팀원을 @멘션한다.
@@ -928,9 +1143,8 @@
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     const prevHeight = box.scrollHeight;
     if (!list.length) {
-      box.innerHTML = r.kind === 'group'
-        ? `<div class="empty-state"><div class="big">${esc(r.name)}</div>팀원 ${r.memberIds.length}명이 있는 단체방입니다.<br>@이름 으로 팀원을 부르거나, 멘션 없이 보내면 팀장이 받아서 필요한 팀원에게 나눠 맡깁니다.<br><br>예: "재즈 즉흥연주 연습 앱 기획을 시작해줘. 시장 조사와 메인 화면 시안까지"</div>`
-        : `<div class="empty-state"><div class="big">${esc(r.name)}</div>${esc(state.byId[r.memberIds[0]]?.role || '')}<br><br>예: "자기소개와 내가 맡길 수 있는 일을 알려줘"</div>`;
+      box.innerHTML = emptyRoomHtml(r);
+      renderStage();
       return;
     }
     let html = state.hasMore[state.currentRoomId] ? '<button class="btn small load-more" data-more type="button">이전 메시지 더 보기</button>' : '';
@@ -963,6 +1177,9 @@
     box.innerHTML = html;
     if (scroll === 'bottom' || (scroll === 'stick' && nearBottom)) box.scrollTop = box.scrollHeight;
     else if (scroll === 'keep-top') box.scrollTop = box.scrollHeight - prevHeight;
+    // 결과물이 처음 생기면 머리줄 [결과물] 버튼도 다시 그린다
+    if (Boolean($('main')?.querySelector('[data-stage-toggle]')) !== Boolean(state.tab === 'chat' && stageFile(r.id))) renderHeader();
+    else renderStage();
   }
 
   function renderApprovalsAndWorking() {
@@ -1259,6 +1476,7 @@
     if (state.thread?.rootId === rootId) { closeThread(); return; }
     state.thread = { roomId: r.id, rootId, loading: true };
     renderThread('bottom');
+    renderStage();
     renderMessages('keep');
     try {
       const data = await api(`/api/rooms/${encodeURIComponent(r.id)}/threads/${rootId}`);
@@ -1273,6 +1491,7 @@
   function closeThread() {
     state.thread = null;
     renderThread();
+    renderStage();
     renderMessages('keep');
   }
   function renderThread(scroll) {
@@ -1289,8 +1508,8 @@
     const body = t.loading
       ? '<div class="empty-state">불러오는 중…</div>'
       : `${messageHtml(t.root, null)}
-         <div class="tp-divider"><span>답글 ${t.replies.length}개</span></div>
-         ${t.replies.map((m, i) => messageHtml(m, t.replies[i - 1] || { authorKind: '-', createdAt: m.createdAt })).join('')}
+         <div class="tp-divider rail-label"><span>팀 안에서 오간 의견 ${t.replies.length}</span></div>
+         <div class="tp-replies">${t.replies.map((m, i) => messageHtml(m, t.replies[i - 1] || { authorKind: '-', createdAt: m.createdAt })).join('')}</div>
          <div class="working" id="tpWorking"></div>`;
     const prevBody = $('tpBody');
     const near = prevBody ? prevBody.scrollHeight - prevBody.scrollTop - prevBody.clientHeight < 140 : true;
@@ -1376,6 +1595,8 @@
             <textarea id="pStyle" rows="2" maxlength="300" placeholder="예: 문제부터 찾고, 구조를 잡은 뒤 비주얼을 입힌다.">${esc(v.style || '')}</textarea>
           </div>
         </div>
+        ${window.TeamAvatar?.CHARS ? `<label class="field">캐릭터 고르기 <span class="muted">(얼굴 다시 뽑기를 누르면 일러스트 얼굴로 바뀌어요)</span></label>
+        <div class="pf-chars" role="group" aria-label="캐릭터">${window.TeamAvatar.CHARS.map(([k, n]) => `<button type="button" class="pf-char ${window.TeamAvatar.charKey({ id: v.id || 'new', avatar: av }) === k ? 'on' : ''}" data-pick-char="${k}" title="${esc(n)}" aria-label="${esc(n)}">${window.TeamAvatar.svg({ avatar: `char=${k}` }, { tight: true })}</button>`).join('')}</div>` : ''}
         <div class="pf-row">
           <div><label class="field" for="pName">역할 이름 <span class="muted">(@멘션에도 쓰여요)</span></label><input id="pName" maxlength="20" value="${esc(v.name || '')}" placeholder="${base === 'designer' ? '예: 미니멀 디자이너' : '예: 그로스 마케터'}"></div>
           <div><label class="field" for="pModel">모델</label><select id="pModel">${models.map(([k, l]) => `<option value="${k}" ${modelKey(pick('model', 'sonnet')) === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -1410,8 +1631,10 @@
         return done(() => post(`/api/personas/${encodeURIComponent(cur.id)}/delete`));
       }
       if (e.target.closest('[data-persona-reset]')) return done(() => post(`/api/personas/${encodeURIComponent(cur.id)}/reset`));
-      if (e.target.closest('[data-reroll-face]')) {
-        av = window.TeamAvatar.random();
+      const pc = e.target.closest('[data-pick-char]');
+      if (pc || e.target.closest('[data-reroll-face]')) {
+        av = pc ? `char=${pc.dataset.pickChar}` : window.TeamAvatar.random();
+        root.querySelectorAll('.pf-char').forEach((b) => b.classList.toggle('on', b === pc));
         const face = root.querySelector('.pf-face .avatar');
         if (face) face.outerHTML = avatarHtml({ id: v.id || 'new', avatar: av, color: root.querySelector('input[name="pColor"]:checked')?.value || v.color }, 'xxl');
         return;
@@ -1748,6 +1971,53 @@
     if (t.closest('[data-manage]')) return openRoomModal(room());
     if (t.closest('[data-goto]')) return openRoom(t.closest('[data-goto]').dataset.goto);
     if (t.closest('[data-open-dm]')) return openRoom(`dm-${t.closest('[data-open-dm]').dataset.openDm}`);
+    if (t.closest('[data-stage-toggle]')) {
+      const r = room();
+      const now = stageShown(r.id) && !state.thread;
+      state.stagePref[r.id] = !now;
+      if (!now && state.thread) { state.thread = null; renderThread(); renderMessages('keep'); }
+      return renderStage();
+    }
+    if (t.closest('[data-stage-close]')) { state.stagePref[room().id] = false; return renderStage(); }
+    const fix = t.closest('[data-stage-fix]');
+    if (fix) {
+      const m = state.byId[fix.dataset.stageFix];
+      const input = $('input');
+      if (!input) return;
+      input.value = `${m ? `@${dn(m)} ` : ''}${fix.dataset.stageName} 수정 요청: `;
+      state.drafts[state.currentRoomId] = input.value;
+      if (!stageWide()) { state.stagePref[room().id] = false; renderStage(); }
+      input.focus();
+      input.selectionStart = input.selectionEnd = input.value.length;
+      return;
+    }
+    const sug = t.closest('[data-suggest]');
+    if (sug) {
+      const input = $('input');
+      if (!input) return;
+      input.value = sug.dataset.suggest;
+      state.drafts[state.currentRoomId] = input.value;
+      input.dispatchEvent(new Event('input'));
+      input.focus();
+      input.selectionStart = input.selectionEnd = input.value.length;
+      return;
+    }
+    const prof = t.closest('[data-profile]');
+    if (prof) { state.profileId = prof.dataset.profile; return renderMain(); }
+    const asg = t.closest('[data-assign]');
+    if (asg) {
+      const m = state.byId[asg.dataset.assign];
+      const rid = asg.dataset.assignRoom;
+      if (m && rid) {
+        const tag = `@${dn(m)} `;
+        const cur = state.drafts[rid] || '';
+        if (!cur.includes(tag.trim())) state.drafts[rid] = `${tag}${cur}`;
+      }
+      await openRoom(rid);
+      const input = $('input');
+      if (input) { input.focus(); input.selectionStart = input.selectionEnd = input.value.length; }
+      return;
+    }
     const crew = t.closest('[data-crew]');
     if (crew) {
       const m = state.byId[crew.dataset.crew];

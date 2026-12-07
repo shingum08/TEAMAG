@@ -28,6 +28,21 @@ orch.configure(settings.chat || {});
 projects.configureProjects({ plan: settings.plan, models: settings.models || {}, chat: settings.chat || {} });
 projects.recoverProjects();
 ensureFolders();
+// 업데이트 후 한 번: '디자인 방향 직접 고르기'를 켠다 (꺼져 있어 사용자가 원한 시안 대신 팀장 선택으로 진행되던 문제). 이후 끄면 그대로 둔다.
+{
+  const flag = path.join(PATHS.data, '.owner_gate_v1');
+  if (!fs.existsSync(flag)) {
+    try {
+      if (!getPrefs().designRelayOwnerGate) {
+        setPrefs({ designRelayOwnerGate: true });
+        console.log('[설정] 디자인 방향을 직접 고를 수 있게 켰습니다. 팀 운영 설정에서 끌 수 있어요.');
+      }
+      fs.writeFileSync(flag, new Date().toISOString());
+    } catch (err) {
+      console.warn('[설정] 디자인 방향 고르기 켜기 건너뜀:', err.message);
+    }
+  }
+}
 // 업데이트 후 한 번: 길이를 모르는 기존 세션은 새로 시작하게 한다 (지나치게 길어진 세션이 짧은 요청에도 사용량을 크게 쓰던 문제)
 {
   const flag = path.join(PATHS.data, '.session_ctx_v1');
@@ -244,6 +259,11 @@ async function route(req, res) {
     if (WEB_FILES[pathname]) return serveWeb(res, WEB_FILES[pathname]);
     if (pathname === '/api/events') return addClient(req, res);
     if (pathname === '/api/company') return sendJson(res, 200, { text: readCompany() });
+    if (parts[0] === 'api' && parts[1] === 'members' && parts[3] === 'profile' && parts.length === 4) {
+      const id = decodeURIComponent(parts[2]);
+      if (!loadPersonas({ includeHidden: true }).some((m) => m.id === id)) return sendJson(res, 404, { error: '없는 팀원입니다' });
+      return sendJson(res, 200, db.memberProfile(id));
+    }
     if (pathname === '/api/random-profile') return sendJson(res, 200, randomProfile(loadPersonas({ includeHidden: true }).flatMap((m) => [m.nick, m.name])));
     if (pathname === '/api/bootstrap') {
       return sendJson(res, 200, {

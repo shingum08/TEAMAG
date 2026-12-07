@@ -385,3 +385,48 @@ export function setDesignFinal(stamp, finalHtml) {
 export function designChoiceStats() {
   return db.prepare('SELECT chosen, COUNT(*) AS n FROM design_choice GROUP BY chosen ORDER BY n DESC').all();
 }
+
+// 팀원 프로필: 실제 기록에서만 계산한다 (꾸민 숫자 없음)
+export function memberProfile(memberId) {
+  const rows = db.prepare("SELECT id, room_id, text, files, meta, thread_id, created_at FROM messages WHERE author_kind = 'agent' AND author_id = ? ORDER BY id DESC").all(memberId);
+  const rooms = new Set();
+  const seen = new Set();
+  const works = [];
+  let done = 0;
+  let checked = 0;
+  let passed = 0;
+  let firstPass = 0;
+  let ratioSum = 0;
+  let ratioN = 0;
+  for (const r of rows) {
+    rooms.add(r.room_id);
+    const meta = parse(r.meta) || {};
+    if (!r.thread_id && !meta.phase) done++;
+    const q = meta.quality;
+    if (q && typeof q === 'object') {
+      checked++;
+      if (q.pass) passed++;
+      if (q.pass && !q.revised) firstPass++;
+      const m = String(q.score || '').match(/(\d+)\/(\d+)/);
+      if (m && +m[2] > 0) { ratioSum += Math.min(1, +m[1] / +m[2]); ratioN++; }
+    }
+    for (const f of parse(r.files) || []) {
+      const key = `${r.room_id}|${f.path}`;
+      if (!f.path || seen.has(key)) continue;
+      seen.add(key);
+      if (works.length < 6) works.push({ roomId: r.room_id, path: f.path, size: f.size || 0, messageId: r.id, createdAt: r.created_at });
+    }
+  }
+  const pct = (a, b) => (b ? Math.round((a / b) * 100) : null);
+  return {
+    done,
+    files: seen.size,
+    rooms: rooms.size,
+    checked,
+    passRate: pct(passed, checked),
+    firstPassRate: pct(firstPass, checked),
+    checklist: ratioN ? Math.round((ratioSum / ratioN) * 100) : null,
+    lastAt: rows[0]?.created_at || null,
+    works,
+  };
+}
