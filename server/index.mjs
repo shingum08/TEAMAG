@@ -28,6 +28,19 @@ orch.configure(settings.chat || {});
 projects.configureProjects({ plan: settings.plan, models: settings.models || {}, chat: settings.chat || {} });
 projects.recoverProjects();
 ensureFolders();
+// 업데이트 후 한 번: 길이를 모르는 기존 세션은 새로 시작하게 한다 (지나치게 길어진 세션이 짧은 요청에도 사용량을 크게 쓰던 문제)
+{
+  const flag = path.join(PATHS.data, '.session_ctx_v1');
+  if (!fs.existsSync(flag)) {
+    try {
+      const n = db.resetUnmeasuredSessions();
+      fs.writeFileSync(flag, new Date().toISOString());
+      if (n) console.log(`[세션] 길이를 모르는 기존 대화 세션 ${n}개를 정리했습니다. 다음 요청부터 최근 대화만 이어서 전달합니다.`);
+    } catch (err) {
+      console.warn('[세션] 정리 건너뜀:', err.message);
+    }
+  }
+}
 db.ensureDefaultRooms(loadPersonas());
 joinNewBuiltinMembers();
 

@@ -234,6 +234,7 @@ export async function ask({
 
     // 작업 단계 한도에 닿으면 SDK가 오류로 끝낼 수 있다 → 지금까지의 결과를 '미완료'로 돌려준다
     let maxHit = false;
+    let lastContext = 0; // 마지막 단계에서 모델이 읽은 맥락 크기 (= 이 세션의 현재 길이)
     try {
       const toolNames = new Map(); // tool_use id → 도구 이름 (결과가 어느 도구에서 왔는지)
       for await (const m of q) {
@@ -241,6 +242,8 @@ export async function ask({
         init = m;
         if (mcpServers) noteMcp(m);
       } else if (m.type === 'assistant') {
+        const u = m.message?.usage;
+        if (u) lastContext = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
         for (const block of m.message?.content ?? []) {
           if (block.type === 'text') text += block.text;
           if (block.type === 'tool_use') {
@@ -289,6 +292,7 @@ export async function ask({
       durationMs: result?.duration_ms ?? Date.now() - started,
       numTurns: result?.num_turns ?? null,
       toolCalls,
+      contextTokens: lastContext,
       usage: {
         inputTokens: usage.input_tokens ?? 0,
         outputTokens: usage.output_tokens ?? 0,

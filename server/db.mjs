@@ -277,15 +277,24 @@ export function getSession(roomId, memberId) {
   return db.prepare('SELECT * FROM sessions WHERE room_id = ? AND member_id = ?').get(roomId, memberId) || null;
 }
 
-export function saveSession(roomId, memberId, { sessionId, lastSeenId }) {
+// 세션 길이(ctx_tokens): 마지막 호출에서 모델이 읽은 맥락 크기. 너무 길면 새 세션으로 바꾼다.
+try { db.exec('ALTER TABLE sessions ADD COLUMN ctx_tokens INTEGER'); } catch {}
+
+export function saveSession(roomId, memberId, { sessionId, lastSeenId, ctxTokens = null }) {
   db.prepare(
-    `INSERT INTO sessions (room_id, member_id, session_id, last_seen_id) VALUES (?, ?, ?, ?)
-     ON CONFLICT(room_id, member_id) DO UPDATE SET session_id = excluded.session_id, last_seen_id = excluded.last_seen_id`,
-  ).run(roomId, memberId, sessionId ?? null, lastSeenId ?? 0);
+    `INSERT INTO sessions (room_id, member_id, session_id, last_seen_id, ctx_tokens) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(room_id, member_id) DO UPDATE SET session_id = excluded.session_id, last_seen_id = excluded.last_seen_id,
+       ctx_tokens = COALESCE(excluded.ctx_tokens, sessions.ctx_tokens)`,
+  ).run(roomId, memberId, sessionId ?? null, lastSeenId ?? 0, ctxTokens);
+}
+
+// 업데이트 후 한 번: 길이를 모르는 기존 세션은 정리한다 (지난 기록은 방 대화로 다시 전달된다)
+export function resetUnmeasuredSessions() {
+  return db.prepare('UPDATE sessions SET session_id = NULL WHERE session_id IS NOT NULL AND ctx_tokens IS NULL').run().changes;
 }
 
 export function clearSession(roomId, memberId) {
-  db.prepare('UPDATE sessions SET session_id = NULL WHERE room_id = ? AND member_id = ?').run(roomId, memberId);
+  db.prepare('UPDATE sessions SET session_id = NULL, ctx_tokens = NULL WHERE room_id = ? AND member_id = ?').run(roomId, memberId);
 }
 
 // ---- 읽음 ----

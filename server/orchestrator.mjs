@@ -43,6 +43,9 @@ const DELEGATE_MAX_TURNS = 20;
 const HEAVY_MAX_TURNS = 40; // 디자이너(화면 캡처)·개발처럼 단계가 많은 팀원
 const CONTINUE_MAX_TURNS = 15; // 단계 한도에 닿았을 때 한 번 더 주는 마무리 단계
 const LEADER_MAX_TURNS = 12; // 팀장의 한 번 호출 안 단계 수
+// 세션 길이 상한: 이어가던 대화가 이보다 길면 새 세션으로 시작한다 (최근 대화 30개는 방 기록으로 다시 전달).
+// 긴 세션은 짧은 요청에도 전체를 다시 읽고, 캐시가 끊기면 전체를 다시 저장해서 사용량이 크게 든다.
+export const SESSION_MAX_TOKENS = 100_000;
 // 팀장 모델·노력은 왼쪽 아래 팀 운영 설정을 따른다 (프로젝트에서는 승인된 모델)
 // 원칙 1: 팀장이 중심 — 기본 Opus·노력 높음 (왼쪽 아래 설정에서 바꿀 수 있다)
 const leaderChatModel = () => gradeModel(getPrefs().leaderModel) || settings.leaderModel || 'opus';
@@ -183,6 +186,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
     `- 방: "${room.name}" (${room.kind === 'dm' ? '사용자와 1:1 대화방' : '단체방'})`,
     `- 방 폴더: ${ensureRoomDir(room)} . 이 방의 모든 파일 작업은 이 폴더 안에서 한다. 같은 방 팀원은 같은 폴더를 함께 쓴다.`,
     `- 사용자가 보낸 첨부 파일은 ${UPLOADS_DIR} 폴더에 있다. 이미지와 PDF도 Read 도구로 열어 볼 수 있다.`,
+    '- 큰 파일(코드, 시안 HTML, 긴 문서)은 통째로 Read하지 않는다. 한 번 읽은 내용은 이 방에서 일할 때마다 다시 읽혀 사용량이 계속 든다. Grep으로 필요한 곳을 찾고 Read에 offset·limit을 줘서 그 부분만 본다.',
     caps.includes('files')
       ? `- 사용자에게 줄 최종 결과물만 ${OUTPUTS_DIR} 폴더에 알기 쉬운 한국어 이름으로 저장하고, 답변에 파일 이름을 적는다. 스크립트·변환기·미리보기·임시 파일 같은 중간 작업물은 ${WORK_DIR} 폴더에 둔다 (사용자에게 보이지 않는다). 사용자가 요청하지 않은 변환기나 미리보기는 만들지 않는다.`
       : '- 파일을 만들 수는 없다. 결과는 답변으로 준다.',
@@ -240,6 +244,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
     if (member.id === LEADER_ID) {
       lines.push(
         '- 너는 팀장이다. 이 팀의 중심이다. 요청을 깊이 이해하고, 무엇을 만들지·누가 만들지·어떤 수준으로 만들지 설계한다.',
+        '- 너는 가장 비싼 모델로 일한다. 코드·시안 파일을 길게 읽고 비교하는 작업은 직접 하지 말고 담당 팀원(개발·디자인)에게 맡긴다. 너는 판단·결정·정리에 집중한다. 작은 수정 요청(값 하나 바꾸기 등)은 파일에서 그 부분만 고친다.',
         '- [요청 해석 — 팀원을 부르기 전에] 결과물을 만드는 요청(디자인·화면·기획·개선·문서·캠페인 등)이면, 사용자가 세부 지시를 하지 않아도 전문가 팀장으로서 먼저 판단한다. 답변 맨 앞에 짧은 "브리프"(10줄 이내)를 쓴다:',
         '  ① 목적: 이 결과물이 누구를 위해 무엇을 이루려는가 (회사 정보·프로젝트 설명·대화·현재 결과물에서 찾고, 없으면 합리적으로 추론해 밝힌다)',
         '  ② 진짜 문제: 표면 요청 뒤에서 목적을 가로막는 것 2~3개. 기존 화면·문서가 있으면 직접 열어 보고 찾는다 (겉모습보다 구조·흐름·표현 방식의 문제를 먼저).',
@@ -531,6 +536,15 @@ async function runJob(job) {
   const written = new Set();
   const startedMs = Date.now();
 
+  {
+    const cur = db.getSession(room.id, member.id);
+    if (cur?.session_id && (cur.ctx_tokens || 0) > SESSION_MAX_TOKENS && !job.opts.noSession) {
+      db.clearSession(room.id, member.id);
+      job.activity.push({ at: new Date().toISOString(), text: `대화가 길어져(${Math.round(cur.ctx_tokens / 1000)}k) 새 세션으로 이어갑니다` });
+      emitJob(job);
+      console.log(`[세션] ${member.name} @ ${room.name}: ${cur.ctx_tokens} 토큰 → 새 세션`);
+    }
+  }
   const attempt = async (useSession) => {
     const sess = db.getSession(room.id, member.id);
     const sessionId = useSession ? sess?.session_id : null;
@@ -766,7 +780,7 @@ async function runJob(job) {
     });
     // 이 팀원이 실제로 본 마지막 메시지까지만 '읽음'으로 둔다.
     // (일하는 동안 다른 팀원이 올린 메시지는 다음 차례에 보이도록)
-    if (!job.opts.noSession) db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId });
+    if (!job.opts.noSession) db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId, ctxTokens: reply.contextTokens || null });
     broadcast('message', msg);
     if (threadId) broadcast('thread', db.threadSummary(room.id, threadId));
     job.resultText = reply.text || '';
