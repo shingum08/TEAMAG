@@ -4,6 +4,8 @@
 // 결과: workspace/_비교테스트/분야별_비교_<시각>.html
 // 사용: node scripts/craft-bench.mjs          (리서치·기획·마케팅)
 //       node scripts/craft-bench.mjs --all    (여섯 분야 전부: + 콘텐츠·BM·개발)
+//       node scripts/craft-bench.mjs --new    (새로 넣은 콘텐츠·BM·개발만)
+//       node scripts/craft-bench.mjs --menu   (번호로 고르기)
 // 개발 과제: scripts/bench-fixtures/cart 를 복사해 버그를 고치게 하고, 팀원에게 보여 주지 않은 숨은 테스트(README 정책 기준)로 채점한다.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +18,27 @@ import { codeChecks, codeLine, codeFeedback, needsCodeFix } from '../server/code
 import { spawnSync } from 'node:child_process';
 
 ensureFolders();
-const ALL = process.argv.includes('--all');
+// 실행 범위: --all (여섯 분야) / --new (새로 넣은 콘텐츠·BM·개발만) / --menu (번호로 고르기, 13번 bat이 쓴다)
+async function pickMode() {
+  if (process.argv.includes('--all')) return 'all';
+  if (process.argv.includes('--new')) return 'new';
+  if (!process.argv.includes('--menu')) return 'base';
+  console.log('같은 과제를 팀원에게 두 방식으로 맡겨 비교합니다.');
+  console.log('  A. 이전 방식 (페르소나만)');
+  console.log('  B. 지금 방식 (원칙 문서 + 품질 검사 + 숫자 검증 + 가상 고객 패널 + 실행 검사)');
+  console.log('심사위원이 어느 쪽이 새 방식인지 모르는 상태로 채점합니다.\n');
+  console.log('  1. 세 분야 (리서치·기획·마케팅)            15~30분');
+  console.log('  2. 여섯 분야 전부 (+ 콘텐츠·BM·개발)       30~60분, 5시간 사용량을 꽤 씁니다');
+  console.log('  3. 새로 넣은 세 분야만 (콘텐츠·BM·개발)    15~30분\n');
+  const { createInterface } = await import('node:readline/promises');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const ans = (await rl.question('번호를 입력하고 Enter (그냥 Enter = 1): ')).trim();
+  rl.close();
+  const mode = ans === '2' ? 'all' : ans === '3' ? 'new' : 'base';
+  console.log(`→ ${{ base: '세 분야', all: '여섯 분야 전부', new: '콘텐츠·BM·개발' }[mode]}로 시작합니다.`);
+  return mode;
+}
+const MODE_RUN = await pickMode();
 const TASKS = [
   { member: 'market', task: '국내 반려동물 헬스케어 앱 시장에 지금 진입할 만한지 조사해 주세요. 시장 규모와 성장성, 주요 경쟁 서비스, 진입 시 기회와 위험을 포함해 주세요.' },
   { member: 'strategist', task: '1인이 운영하는 온라인 영어회화 코칭 서비스의 3개월 성장 기획안을 만들어 주세요. 현재 월 회원 40명, 월 매출 약 600만 원입니다.' },
@@ -24,7 +46,7 @@ const TASKS = [
   { member: 'content', task: '"하루 10분 홈트레이닝" 앱을 알리는 인스타그램 카드뉴스(6장 안팎) 원고를 써 주세요. 타깃은 운동할 시간이 없는 30대 직장인입니다.', all: true },
   { member: 'bm', task: '월 구독형 반찬 정기배송 서비스의 가격과 수익모델을 설계해 주세요. 원가는 1회 배송(반찬 4종) 기준 약 9,000원입니다.', all: true },
   { member: 'developer', dev: 'cart', task: '쇼핑몰 장바구니 금액 계산 코드에 고객 문의가 3건 들어왔어요. ① 같은 상품을 2개 담았는데 1개 값만 계산돼요. ② 10% 할인 쿠폰을 썼더니 결제 금액이 마이너스가 나와요. ③ 상품 금액을 정확히 5만 원 맞췄는데 배송비가 붙어요. 원인을 찾아 고쳐 주세요. 금액 정책은 README.md에 있습니다.', all: true },
-].filter((t) => ALL || !t.all);
+].filter((t) => (MODE_RUN === 'all' ? true : MODE_RUN === 'new' ? t.all : !t.all));
 
 const people = loadPersonas();
 const MODEL = 'sonnet';
