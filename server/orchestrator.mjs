@@ -15,11 +15,12 @@ import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
 import { designKind } from './designKind.mjs';
-import { fieldOf, qualityCheck, customerPanel, panelLine, panelFeedback, stripSystemLines, needsRevision, tidyRevision } from './craft.mjs';
+import { reviewField, fieldOf, qualityCheck, customerPanel, panelLine, panelFeedback, stripSystemLines, needsRevision, tidyRevision } from './craft.mjs';
 import { codeChecks, codeLine, codeFeedback, needsCodeFix } from './codeChecks.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureUnzipped } from './unzip.mjs';
+import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
@@ -52,8 +53,8 @@ export const SESSION_MAX_TOKENS = 100_000;
 export const SESSION_COLD_MS = 5 * 60 * 1000;
 export const SESSION_COLD_TOKENS = 30_000;
 // 한 요청에서 팀원에게 Opus(·Fable)를 붙이는 것은 1명까지 (팀장 자신은 별도)
-// 기본은 0명: 탐색이 많은 팀원이 Opus면 사용량이 두 배 가까이 된다 (재실행에서 개발 팀원 Opus가 전체의 41%).
-// 팀 운영 설정의 '팀원도 Opus 쓰기'를 켜면 1명까지.
+// 팀원 Opus는 한 요청에 1명까지 (설정 '팀원도 Opus 쓰기'를 끄면 0명).
+// 재실행에서 개발 팀원 Opus가 전체의 41%였던 건 큰 소스를 직접 뒤졌기 때문 → 이제 탐색은 탐색원이 하고 Opus는 작은 기록으로 판단만 한다.
 export const opusPerRequest = () => (getPrefs().memberOpus ? 1 : 0);
 // 팀장 모델·노력은 왼쪽 아래 팀 운영 설정을 따른다 (프로젝트에서는 승인된 모델)
 // 원칙 1: 팀장이 중심 — 기본 Opus·노력 높음 (왼쪽 아래 설정에서 바꿀 수 있다)
@@ -198,6 +199,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
     '- 큰 파일(코드, 시안 HTML, 긴 문서)은 통째로 Read하지 않는다. 한 번 읽은 내용은 이 방에서 일할 때마다 다시 읽혀 사용량이 계속 든다. Grep으로 필요한 곳을 찾고 Read에 offset·limit을 줘서 그 부분만 본다.',
     '- 100KB가 넘는 파일은 통째로 Read하면 막힌다(offset·limit 400줄 이하만 된다). zip 첨부는 서버가 work/src_이름/ 에 풀고 work/목차_이름.md 를 만들어 두니 직접 풀거나 목차·분할 스크립트를 만들지 않는다.',
     '- 다른 팀원이 만든 정리 문서(인벤토리·목차·요약)가 있으면 원본 대신 그것을 기준으로 삼고, 원본은 근거를 확인할 곳만 Grep으로 본다. 같은 원본을 팀원마다 처음부터 다시 훑지 않는다.',
+    `- 작업 기록은 길어지면 자동으로 요약된다. 조사·탐색하며 확인한 사실은 ${WORK_DIR}/노트_${member.id}.md 에 위치(파일:줄·URL)와 한 줄 요지로 바로바로 적어 둔다. 요약된 뒤에는 이 노트의 위치를 보고 필요한 부분만 다시 꺼내 읽는다 (처음부터 다시 훑지 않는다).`,
     caps.includes('files')
       ? `- 사용자에게 줄 최종 결과물만 ${OUTPUTS_DIR} 폴더에 알기 쉬운 한국어 이름으로 저장하고, 답변에 파일 이름을 적는다. 스크립트·변환기·미리보기·임시 파일 같은 중간 작업물은 ${WORK_DIR} 폴더에 둔다 (사용자에게 보이지 않는다). 사용자가 요청하지 않은 변환기나 미리보기는 만들지 않는다.`
       : '- 파일을 만들 수는 없다. 결과는 답변으로 준다.',
@@ -318,15 +320,32 @@ function roomNote(room, member, roomMembers, opts = {}) {
   return lines.join('\n');
 }
 
+// 이 작업이 맡은 일의 글: 직접 지시가 있으면 그것, 위임이면 맡긴 메시지에서 이 팀원 부분(+앞의 공통 브리프)
+function taskText(job, member) {
+  if (job.instruction) return String(job.instruction);
+  const t = String((job.triggerId ? db.getMessage(job.triggerId)?.text : '') || '');
+  if (!t) return '';
+  const names = [member?.nick, member?.name, member && callName(member)].filter(Boolean);
+  for (const n of names) {
+    const i = t.indexOf(`@${n}`);
+    if (i < 0) continue;
+    const next = t.slice(i + 1).search(/\n\s*@[^\s@]/);
+    const seg = t.slice(i, next < 0 ? i + 4000 : i + 1 + next);
+    const head = t.slice(0, Math.min(i, 1500));
+    return `${head}\n…\n${seg}`.slice(0, 5000);
+  }
+  return t.slice(0, 5000);
+}
+
 function instructionFor(job, people) {
   if (job.instruction) return job.instruction;
   if (job.reason === 'delegated') {
     const from = people[job.delegatorId]?.name || job.delegatorId;
-    return `[너에게 온 일]\n${from}이(가) 위 대화의 #${job.triggerId} 메시지에서 너에게 일을 맡겼다. 네가 맡은 부분만 처리하고 결과를 답하라. 결과는 자동으로 ${from}에게 전달된다.`;
+    return `[너에게 온 일]\n${from}이(가) 위 대화의 #${job.triggerId} 메시지에서 너에게 일을 맡겼다. 네가 맡은 부분만 처리하고 결과를 답하라. 결과는 자동으로 ${from}에게 전달된다.${job.opts.extraNote ? `\n\n${job.opts.extraNote}` : ''}`;
   }
   if (job.reason === 'resume') {
     const names = job.waitedFor.map((id) => people[id]?.name || id).join(', ');
-    return `[이어서 할 일]\n네가 맡긴 팀원(${names})의 답이 모두 도착했다(위 대화 참고). 결과를 바탕으로 이어서 마무리하라.${job.opts.resumeNote ? `\n${job.opts.resumeNote}` : ''}`;
+    return `[이어서 할 일]\n네가 맡긴 팀원(${names})의 답이 모두 도착했다(위 대화 참고). 결과를 바탕으로 이어서 마무리하라.\n최종 보고 문서를 만들면 팀원 문서 내용을 옮겨 쓰지 않는다: 핵심 요약, 우선순위표, 겹치거나 엇갈린 의견 정리, 결정이 필요한 것만 쓴다. 문서 맨 끝에 "## 부록" 제목 아래 팀원 문서 경로(${WORK_DIR}/…md)를 한 줄에 하나씩 적으면 서버가 원문을 그대로 붙인다.${job.opts.resumeNote ? `\n${job.opts.resumeNote}` : ''}`;
   }
   return '[너에게 온 일]\n위 대화의 마지막 사용자 메시지에 답하라.';
 }
@@ -504,6 +523,49 @@ function afterReturned(chain, delegator, triggerId, waitedFor) {
 // ---------- 품질 검사 보조 ----------
 const REVISE_MAX_TURNS = 6;
 const REVIEW_MAX_TURNS = 25;
+const LIGHT_REVISE_FROM = 60_000; // 작업 기록이 이보다 크면 보완은 새 대화에서
+const LEADER_COMPACT_AT = 80_000; // 팀장은 전체를 아울러 봐야 해서 조금 늦게 압축
+const EXPLORER_MODEL = 'haiku';
+const EXPLORER_MAX_TURNS = 30;
+const EXPLORER_READ_BUDGET = 400_000; // 탐색원은 싸니까 넉넉하게
+const EXPERT_READ_BUDGET = 80_000; // 근거 묶음을 받은 전문가는 확인용으로만
+// 팀장 최종 보고서의 "## 부록" 아래 적힌 팀원 문서를 원문 그대로 붙인다 (팀장이 Opus로 옮겨 쓰지 않게)
+export function appendAppendix(base, rel) {
+  const abs = path.join(base, rel);
+  let text;
+  try { text = fs.readFileSync(abs, 'utf8'); } catch { return 0; }
+  if (text.includes('<!-- 부록 원문 -->')) return 0;
+  const m = text.match(/\n#{1,3}\s*부록[^\n]*\n([\s\S]*)$/);
+  if (!m) return 0;
+  const paths = [...new Set([...m[1].matchAll(/((?:work|outputs)\/[^\s`)\]|]+?\.(?:md|txt))/g)].map((x) => x[1]))].slice(0, 12);
+  const parts = [];
+  for (const p of paths) {
+    const full = path.join(base, p);
+    if (!insideDir(base, full) || full === abs || !fs.existsSync(full)) continue;
+    const body = fs.readFileSync(full, 'utf8').replace(/^#\s/gm, '### ').replace(/^##\s/gm, '#### ');
+    parts.push(`\n\n---\n\n## 부록 원문: ${p}\n\n${body.trim()}`);
+  }
+  if (!parts.length) return 0;
+  fs.writeFileSync(abs, `${text.trimEnd()}\n\n<!-- 부록 원문 -->${parts.join('')}\n`, 'utf8');
+  return parts.length;
+}
+
+// 방에 큰 원본이 있는지: zip을 푼 폴더(work/src_*) 또는 100KB 넘는 첨부 텍스트
+function localMaterial(base) {
+  const out = { has: false, outlines: [] };
+  try {
+    const work = path.join(base, WORK_DIR);
+    for (const e of fs.existsSync(work) ? fs.readdirSync(work, { withFileTypes: true }) : []) {
+      if (e.isDirectory() && e.name.startsWith('src_')) out.has = true;
+      if (e.isFile() && e.name.startsWith('목차_')) out.outlines.push(`${WORK_DIR}/${e.name}`);
+    }
+    const up = path.join(base, UPLOADS_DIR);
+    for (const e of fs.existsSync(up) ? fs.readdirSync(up, { withFileTypes: true }) : []) {
+      if (e.isFile() && /\.(m?js|ts|html?|md|txt|csv|json|py)$/i.test(e.name) && fs.statSync(path.join(up, e.name)).size > 100 * 1024) out.has = true;
+    }
+  } catch {}
+  return out;
+}
 // 보완은 이미 읽은 내용으로 고치는 일이다: 웹·명령은 빼고, 큰 파일 읽기 총량도 작게 (보완 한 번에 $2.4가 들던 일)
 const REVISE_DROP_TOOLS = ['WebSearch', 'WebFetch', 'Bash'];
 const REVISE_READ_BUDGET = 60_000;
@@ -593,6 +655,7 @@ async function runJob(job) {
       effort: o.effort || (member.id === LEADER_ID ? leaderEffort() : undefined),
       tools: o.noTools ? [] : (o.tools || toolsFor(member.capabilities)).filter((t) => !(o.dropTools || []).includes(t)),
       readBudget: o.readBudget,
+      compactAt: member.id === LEADER_ID ? LEADER_COMPACT_AT : undefined,
       resumeCost: sessionId && !o.fresh ? sess?.cost_total || 0 : 0,
       maxTurns:
         o.continueTurns ||
@@ -600,7 +663,7 @@ async function runJob(job) {
         // 팀장(Opus·높음)은 판단과 정리가 일이라 단계를 짧게 묶는다 — 파일을 오래 뒤지면 사용량이 크게 는다
         (member.id === LEADER_ID ? LEADER_MAX_TURNS
           // 검토·평가는 읽고 판단하는 일이라 단계를 줄인다 (단계마다 쌓인 대화를 다시 읽는다)
-          : member.capabilities.includes('shot') || member.capabilities.includes('code') ? (delegated && isReviewTask(job.instruction) ? REVIEW_MAX_TURNS : HEAVY_MAX_TURNS)
+          : member.capabilities.includes('shot') || member.capabilities.includes('code') ? (delegated && isReviewTask(taskText(job, member)) ? REVIEW_MAX_TURNS : HEAVY_MAX_TURNS)
           : delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
       ...(mcpFor(member) && !o.noTools && !o.tools ? { mcpServers: mcpFor(member) } : {}),
@@ -654,16 +717,121 @@ async function runJob(job) {
   };
 
   // 품질 검사에서 크게 빠진 것이 나오면 같은 세션을 이어 한 번만 고치게 한다
-  const revise = async (first, note) => {
+  const revise = async (first, note, { needWeb = false } = {}) => {
     job.activity.push({ at: new Date().toISOString(), text: '품질 검사 결과를 반영해 보완 중' });
     emitJob(job);
     const sess = first.reply.sessionId;
     const saved = { instruction: job.instruction, opts: job.opts };
     job.instruction = note;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, continueTurns: REVISE_MAX_TURNS, dropTools: REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, continueTurns: REVISE_MAX_TURNS, dropTools: needWeb ? ['Bash'] : REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
+      for (const k of Object.keys(second.reply.usage)) second.reply.usage[k] += first.reply.usage[k] || 0;
+      second.reply.toolCalls += first.reply.toolCalls;
+      if (!String(second.reply.text || '').trim()) second.reply.text = first.reply.text;
+      second.reply.costUsd = (second.reply.costUsd || 0) + (first.reply.costUsd || 0);
+      return second;
+    } finally {
+      job.instruction = saved.instruction;
+      job.opts = saved.opts;
+    }
+  };
+
+  // ── 탐색과 판단 분리 (A안) ──
+  // 큰 원본(zip을 푼 소스·큰 첨부)을 다루는 위임 일은 먼저 가벼운 탐색원(Haiku)이 근거를 모으고,
+  // 전문가는 그 근거 묶음으로 판단한다. 전문가의 작업 기록이 작게 유지돼 같은 판단을 훨씬 적은 양으로 한다.
+  const explore = async () => {
+    const rel = `${WORK_DIR}/근거_${member.id}.md`;
+    job.activity.push({ at: new Date().toISOString(), text: '탐색원이 근거를 모으는 중' });
+    emitJob(job);
+    const outlines = localMaterial(base).outlines;
+    const message = [
+      `[탐색 요청] 너는 ${member.name}(${member.role})의 탐색원이다. 아래 일을 ${member.name}이(가) 판단할 수 있도록, 원본에서 관련 근거를 찾아 한 파일로 정리한다.`,
+      '판단·평가·개선안은 쓰지 않는다. 근거만 모은다. 빠뜨리는 것보다 넉넉한 편이 낫지만, 관계없는 것은 넣지 않는다.',
+      '',
+      '[맡은 일]',
+      taskText(job, member).slice(0, 4000),
+      '',
+      '[찾는 법]',
+      ...(outlines.length ? outlines.map((o) => `- 목차 먼저: ${o}`) : []),
+      '- Grep으로 위치(줄 번호)를 찾고, Read에 offset·limit을 붙여 그 부분만 읽는다.',
+      '',
+      `[쓸 파일] ${rel}`,
+      '형식 (항목 20~40개, 맡은 일의 관점별로 묶는다):',
+      '### 관점 이름',
+      '- 위치: 파일:시작줄-끝줄 (또는 화면·URL)',
+      '  발췌: 핵심 코드·문구 1~15줄 (그대로 옮긴다)',
+      '  보여 주는 것: 이 근거가 무엇을 보여 주는지 한 줄 (사실만)',
+      '끝에 "못 찾은 것:" 목록을 둔다.',
+      '다 쓰면 "근거 정리 완료"라고만 답한다.',
+    ].join('\n');
+    try {
+      const r = await ask({
+        systemPrompt: `너는 Team AG의 탐색원이다. 큰 원본에서 필요한 근거만 정확히 찾아 위치와 함께 옮겨 적는다. 지어내지 않는다. 한국어로 쓴다. 작업 폴더: ${base}`,
+        message,
+        model: EXPLORER_MODEL,
+        tools: ['Read', 'Grep', 'Glob', 'Write'],
+        cwd: base,
+        maxTurns: EXPLORER_MAX_TURNS,
+        readBudget: EXPLORER_READ_BUDGET,
+        canUseTool: makeCanUseTool(member, job, base),
+        signal: job.controller.signal,
+        memberId: member.id,
+        memberName: `${member.name} 탐색원`,
+        roomId: room.id,
+      });
+      chain.tokens = (chain.tokens || 0) + (r.usage?.inputTokens || 0) + (r.usage?.outputTokens || 0) + (r.usage?.cacheCreationTokens || 0);
+      if (!fs.existsSync(path.join(base, rel))) return null;
+      job.activity.push({ at: new Date().toISOString(), text: `근거 묶음 준비 완료 (${rel})` });
+      emitJob(job);
+      return rel;
+    } catch (err) {
+      console.warn('[탐색원] 건너뜀:', err.message);
+      return null;
+    }
+  };
+  if (
+    job.reason === 'delegated' && room.kind === 'group' && member.id !== LEADER_ID && !job.opts.phase && !job.opts.jam && !job.opts.noExplore &&
+    getPrefs().explorer !== false && localMaterial(base).has && (isReviewTask(taskText(job, member)) || /코드|소스|목차_|src_|\.(m?js|html|py|ts)\b/.test(taskText(job, member)))
+  ) {
+    const ev = await explore();
+    if (ev && !job.controller.signal.aborted) {
+      const note = `[탐색원이 모은 근거 묶음] ${ev} — 먼저 이 파일을 읽고 이 근거로 판단한다. 근거가 부족한 곳만 Grep으로 원본 위치를 확인한다 (원본을 처음부터 다시 훑지 않는다).`;
+      job.opts = { ...job.opts, evidencePath: ev, readBudget: job.opts.readBudget || EXPERT_READ_BUDGET, extraNote: [job.opts.extraNote, note].filter(Boolean).join('\n') };
+      if (job.instruction) job.instruction = `${job.instruction}\n\n${note}`;
+    }
+  }
+
+  // 새 대화에서 가볍게 보완: 지난 작업 기록(수십만 토큰)을 다시 읽지 않고, 결과물·지적 사항·근거만 넘긴다
+  const reviseLight = async (first, note, { files = [], needWeb = false } = {}) => {
+    job.activity.push({ at: new Date().toISOString(), text: '품질 검사 결과를 반영해 보완 중 (새 대화에서 가볍게)' });
+    emitJob(job);
+    const saved = { instruction: job.instruction, opts: job.opts };
+    const evid = job.opts.evidencePath ? [`- 탐색원이 모은 근거 묶음: ${job.opts.evidencePath}`] : [];
+    const notes = fs.existsSync(path.join(base, WORK_DIR, `노트_${member.id}.md`)) ? [`- 네 작업 노트: ${WORK_DIR}/노트_${member.id}.md`] : [];
+    job.instruction = [
+      '[보완 작업] 네가 방금 낸 결과물을 품질 검사 결과에 맞춰 고친다. 처음부터 다시 조사하지 않는다.',
+      '',
+      '[맡았던 일]',
+      taskText({ ...job, instruction: saved.instruction }, member).slice(0, 3000),
+      '',
+      '[고칠 결과물]',
+      ...(files.length ? files.map((f) => `- ${f} (Read로 연 뒤 Edit로 해당 부분만 고친다)`) : ['- 아래 답변 원문']),
+      '',
+      '[방금 낸 답변 원문]',
+      String(stripSystemLines(first.reply.text) || '').slice(0, 6000),
+      '',
+      '[참고할 근거]',
+      ...evid,
+      ...notes,
+      '- 원본 확인이 필요하면 Grep(줄 번호 표시)으로 그 위치만 본다.',
+      '',
+      note,
+    ].join('\n');
+    job.opts = { ...job.opts, noTranscript: true, fresh: true, continueTurns: REVISE_MAX_TURNS + 2, dropTools: needWeb ? ['Bash'] : REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
+    try {
+      const second = await attempt(false);
       for (const k of Object.keys(second.reply.usage)) second.reply.usage[k] += first.reply.usage[k] || 0;
       second.reply.toolCalls += first.reply.toolCalls;
       if (!String(second.reply.text || '').trim()) second.reply.text = first.reply.text;
@@ -710,35 +878,49 @@ async function runJob(job) {
     // 채팅 카드에는 최종 결과물만: 중간 작업 폴더와 첨부 폴더는 뺀다.
     for (const key of [...files.keys()]) if (key.startsWith(`${WORK_DIR}/`) || key.startsWith(`${UPLOADS_DIR}/`)) files.delete(key);
     for (const f of job.opts.extraFiles || []) if (!files.has(f.path)) files.set(f.path, f);
+    if (member.id === LEADER_ID && job.reason === 'resume') {
+      for (const rel of written) {
+        if (!/\.md$/i.test(rel) || !rel.startsWith(`${OUTPUTS_DIR}/`)) continue;
+        const n = appendAppendix(base, rel);
+        if (n) {
+          const info = fileInfo(base, rel);
+          if (info) files.set(info.path, info);
+          job.activity.push({ at: new Date().toISOString(), text: `보고서 끝에 팀원 원문 ${n}개를 붙였습니다` });
+        }
+      }
+    }
 
     // 분야별 품질 검사 (리서치·기획·마케팅·콘텐츠·BM·개발): 점검표 + 숫자 검증·실행 검사 → 크게 빠지면 한 번 보완
-    const field = fieldOf(member);
+    // 이미 있는 것을 검토·평가하는 위임 일은 '검토 점검표'로 본다 (분야가 없는 법률·디자인 팀원도 포함)
+    const review = job.reason === 'delegated' && isReviewTask(taskText(job, member));
+    const field = review ? reviewField(member) : fieldOf(member);
     let quality = null;
     if (
       field && getPrefs().qualityGate !== false && !job.opts.phase && !job.opts.noGate && !chain.stopped && !job.controller.signal.aborted &&
-      (files.size || (job.reason === 'delegated' && String(outcome.reply.text || '').length > 700)) &&
+      (files.size || (review && [...written].some((r) => /\.(md|txt|html?)$/i.test(r))) || (job.reason === 'delegated' && String(outcome.reply.text || '').length > 700)) &&
       !findMentions(outcome.reply.text || '', roomMembers).some((m) => m.id !== member.id && m.id !== job.delegatorId)
     ) {
       try {
         const trig = job.triggerId ? db.getMessage(job.triggerId) : null;
         const brief = [trig?.text ? `[맡긴 사람의 지시]\n${String(trig.text).slice(0, 2500)}` : '', instructionFor(job, people).slice(0, 1500)].filter(Boolean).join('\n\n');
         const check = async () => {
-          const content = deliverableText(base, stripSystemLines(outcome.reply.text), files, { code: Boolean(field.code) });
+          // 검토 보고서는 work/ 에 두는 경우가 많아 이 작업이 쓴 문서도 함께 본다
+          const checkFiles = new Map(files);
+          if (review) for (const rel of written) { const info = fileInfo(base, rel); if (info && /\.(md|txt|html?)$/i.test(rel) && !/^work\/(노트|근거)_/.test(info.path)) checkFiles.set(info.path, info); }
+          const content = deliverableText(base, stripSystemLines(outcome.reply.text), checkFiles, { code: Boolean(field.code) });
           const nums = field.numbers ? verifyNumbers(content, job.sources || []) : null;
           const code = field.code ? codeChecks(base, [...files.values()], job.activity) : null;
+          const refs = review ? verifyRefs(base, content) : null;
           job.activity.push({ at: new Date().toISOString(), text: field.panel ? '가상 고객 패널과 품질 검사 중' : '결과물 품질 검사 중' });
           emitJob(job);
           const panel = field.panel && getPrefs().customerPanel !== false ? await customerPanel({ member, brief, content, signal: job.controller.signal }) : null;
-          const auto = [numberLine(nums), panelLine(panel), codeLine(code)].filter(Boolean).join(' / ');
-          const qc = await qualityCheck({ member, brief, content, numbers: auto, signal: job.controller.signal });
-          return { nums, qc, panel, code };
+          const auto = [numberLine(nums), panelLine(panel), codeLine(code), refLine(refs)].filter(Boolean).join(' / ');
+          const qc = await qualityCheck({ member, brief, content, numbers: auto, signal: job.controller.signal, field });
+          return { nums, qc, panel, code, refs, checkFiles };
         };
-        let { nums, qc, panel, code } = await check();
+        let { nums, qc, panel, code, refs, checkFiles } = await check();
         let revised = false;
-        // 검토·평가 보고서는 점검표가 맞지 않아 보완해도 얻는 게 적다 → 숫자·코드·치명적 문제가 있을 때만 보완한다
-        const reviewOnly = isReviewTask(job.instruction) && !qc?.fatal && !needsNumberFix(nums) && !needsCodeFix(code);
-        if (reviewOnly && needsRevision(qc, false)) job.activity.push({ at: new Date().toISOString(), text: `품질 검사 ${qc?.score || ''} — 검토 보고서라 보완은 건너뜁니다 (사용량 절약)` });
-        if (!reviewOnly && needsRevision(qc, needsNumberFix(nums) || needsCodeFix(code)) && !job.controller.signal.aborted) {
+        if (needsRevision(qc, needsNumberFix(nums) || needsCodeFix(code) || needsRefFix(refs)) && !job.controller.signal.aborted) {
           const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
           if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
           if (needsNumberFix(nums)) {
@@ -747,8 +929,13 @@ async function runJob(job) {
           }
           lines.push(...panelFeedback(panel));
           lines.push(...codeFeedback(code));
+          lines.push(...refFeedback(refs));
           lines.push('', '결과 파일이 있으면 Edit로 해당 부분만 고친다 (전체를 새로 쓰지 않는다). 답변은 고친 뒤의 최종 결과를 처음 답처럼 다시 쓴다.', '보완 내역은 본문(특히 맨 앞)에 넣지 않고 제목에 "보완본·수정본"을 붙이지 않는다. 맨 끝에만 "보완한 점:" 1~3줄을 쓴다.');
-          outcome = await revise(outcome, lines.join('\n'));
+          // 작업 기록이 크면(검토·탐색 일) 이어 붙이지 않고 새 대화에서 가볍게 고친다: 결과물 + 지적 사항 + 근거만 들고
+          const heavy = review || (outcome.reply.contextTokens || 0) > LIGHT_REVISE_FROM;
+          outcome = heavy
+            ? await reviseLight(outcome, lines.join('\n'), { files: [...checkFiles.keys()], needWeb: needsNumberFix(nums) })
+            : await revise(outcome, lines.join('\n'), { needWeb: needsNumberFix(nums) });
           outcome.reply.text = tidyRevision(outcome.reply.text);
           revised = true;
           for (const rel of written) {
@@ -756,13 +943,14 @@ async function runJob(job) {
             if (info && !info.path.startsWith(`${WORK_DIR}/`) && !info.path.startsWith(`${UPLOADS_DIR}/`)) files.set(info.path, info);
           }
           if (field.code) for (const f of changedFilesSince(base, startedMs)) if (!files.has(f.path) && !f.path.startsWith(`${WORK_DIR}/`) && !f.path.startsWith(`${UPLOADS_DIR}/`)) files.set(f.path, f);
-          ({ nums, qc, panel, code } = await check());
+          ({ nums, qc, panel, code, refs } = await check());
         }
-        quality = { field: field.key, score: qc.score || '', pass: qc.pass, revised, numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null, panel: panel ? { avg: panel.avg, overall: panel.overall, msgs: panel.perMsg?.length || 0, stops: panel.stops, n: panel.people.length } : null, code: code ? { files: code.results.length, failed: code.failed.length, tests: code.tests.length } : null };
+        quality = { field: field.key, score: qc.score || '', pass: qc.pass, revised, refs: refs ? { total: refs.total, ok: refs.ok.length, missing: refs.missing.length } : null, numbers: nums ? { verified: nums.verified.length, derived: nums.derived.length, unverified: nums.unverified.length } : null, panel: panel ? { avg: panel.avg, overall: panel.overall, msgs: panel.perMsg?.length || 0, stops: panel.stops, n: panel.people.length } : null, code: code ? { files: code.results.length, failed: code.failed.length, tests: code.tests.length } : null };
         const foot = [`품질 점검: ${qc.pass ? '통과' : '일부 보완 필요'}${qc.score ? ` (점검표 ${qc.score})` : ''}${revised ? ' · 검사 후 1회 보완' : ''}`];
         if (nums?.total) foot.push(numberLine(nums));
         if (panel) foot.push(panelLine(panel));
         if (code) foot.push(codeLine(code));
+        if (refs?.total) foot.push(refLine(refs));
         if (!qc.pass && qc.issues.length) foot.push(`남은 보완점: ${qc.issues.join(' / ')}`);
         outcome.reply.text = `${stripSystemLines(outcome.reply.text).trim()}\n\n> ${foot.join('\n> ')}`;
       } catch (err) {

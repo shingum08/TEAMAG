@@ -85,8 +85,14 @@ export function reviewAxesLine(member) {
 }
 
 // 결과물 품질 검사 (Haiku, 도구 없이 내용만 보고). 통과하거나, 크게 빠진 것만 최대 3개.
-export async function qualityCheck({ member, brief, content, numbers, signal }) {
-  const f = fieldOf(member);
+// 이미 있는 것을 검토·평가하는 일에 쓰는 점검표 (분야 점검표는 '새로 만드는 일' 기준이라)
+export function reviewField(member) {
+  const base = fieldOf(member);
+  return { key: 'review', label: `${base?.label || member?.role || ''} 검토`.trim(), doc: '검토_원칙.md', path: path.join(LIB, '검토_원칙.md'), numbers: Boolean(base?.numbers), code: false, panel: false };
+}
+
+export async function qualityCheck({ member, brief, content, numbers, signal, field: given }) {
+  const f = given || fieldOf(member);
   if (!f) return { pass: true, issues: [] };
   const checklist = checklistOf(f);
   const prompt = [

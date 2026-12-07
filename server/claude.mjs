@@ -174,6 +174,10 @@ function describeActivity(name, input = {}) {
  * @param {string} [p.cwd] 작업 폴더 (기본: workspace)
  * @param {Function} [p.onStart] 동시 실행 대기가 끝나고 실제로 시작할 때
  */
+// 자동 압축 시점: Claude Code는 (문맥 창 20만 - 출력 여유 2만) × 비율에서 압축한다 → 원하는 토큰 수를 비율로 바꾼다
+export const COMPACT_AT = 60_000;
+export const compactPct = (tokens) => Math.max(10, Math.min(90, Math.round((tokens / 180_000) * 100)));
+
 // 이어간 세션은 total_cost_usd가 그 세션 전체의 누적값이라, 이번 호출분만 뺀다.
 // (예: 리서처 1차 $1.63 → 보완 호출이 $1.84로 찍혀 같은 비용이 두 번 합산되던 문제)
 const sessionCost = new Map(); // sessionId → 마지막 누적 비용 (이 프로세스 안에서)
@@ -196,6 +200,7 @@ export async function ask({
   resume,
   resumeCost, // 이어가는 세션의 지난 누적 비용 (SDK는 이어간 세션의 비용을 누적으로 알려 준다)
   readBudget, // 이 호출에서 큰 파일을 읽을 수 있는 총 글자 수 (없으면 기본값)
+  compactAt = COMPACT_AT, // 작업 기록이 이 토큰 수를 넘으면 자동 압축 (0 = 기본값 그대로)
   maxTurns = 40,
   timeoutMs = 15 * 60 * 1000,
   signal,
@@ -239,7 +244,13 @@ export async function ask({
         settingSources: [],
         ...(effort ? { effort } : {}),
         ...(mcpServers && tools.length ? { mcpServers } : {}),
-        ...(mcpServers && tools.length && Object.values(mcpServers).some((x) => x.command) ? { env: { ...process.env, MCP_TIMEOUT: '120000' } } : {}),
+        // 작업 기록 자동 압축: 기본(약 16만 토큰)보다 훨씬 일찍(약 6만) 예전 단계를 요약으로 바꾼다.
+        // 단계마다 기록 전체를 다시 읽으므로, 기록을 작게 유지하는 것이 사용량을 가장 크게 줄인다. 필요한 내용은 작업 노트·근거 위치로 다시 꺼내 읽는다.
+        env: {
+          ...process.env,
+          ...(tools.length && compactAt ? { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(compactPct(compactAt)) } : {}),
+          ...(mcpServers && tools.length && Object.values(mcpServers).some((x) => x.command) ? { MCP_TIMEOUT: '120000' } : {}),
+        },
         abortController,
         ...(resume ? { resume } : {}),
         // 큰 파일을 통째로 읽지 못하게 막는다 (Grep + 부분 읽기로 유도)
