@@ -417,7 +417,7 @@
     const del = r.kind === 'group' && r.id !== 'team-all'
       ? `<button class="room-del" data-del-room="${esc(r.id)}" type="button" title="방 삭제" aria-label="${esc(r.name)} 방 삭제"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`
       : '';
-    return `<div class="room-row">${del}<button class="room-item ${r.id === state.currentRoomId && state.view === 'chat' ? 'active' : ''}" data-room="${esc(r.id)}" type="button">
+    return `<div class="room-row">${del}<button class="room-item ${r.id === state.currentRoomId && state.view === 'chat' ? 'active' : ''}${r.unread ? ' unread' : ''}" data-room="${esc(r.id)}" type="button">
       ${avatarHtml(r)}
       <div class="info">
         <div class="row1"><span class="name">${esc(roomTitle(r))}</span>${r.kind === 'group' ? `<span class="time">${r.memberIds.length}명</span>` : ''}
