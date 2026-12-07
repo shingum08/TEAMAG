@@ -60,7 +60,7 @@
 
   // ── 기본 팀원 13명의 캐릭터 (UI 개선 최종 시안 · 그래픽 디자이너 원작) ──
   // 공통 규칙: 반신 구도 · 좌상단 광원 · 얼굴 3단 명암 · 머리 실루엣 + 소품 · 고유 배경색
-  const mix = (a, b, t) => { const p = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); const A = p(a), B = p(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
+  const mix = (a, b, t) => { const p = (h) => { if (h.length === 4) h = '#' + h[1] + h[1] + h[2] + h[2] + h[3] + h[3]; return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); }; const A = p(a), B = p(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
   const CH={
  hangyeol:{n:'한결',role:'팀장',bg:['#CDBBFF','#6B4CE0'],skin:'#F1C7A3',hair:'#2B2142',hf:'side',of:'#2D2656',deco:'blazer',acc:['crown'],mouth:'smile'},
  scout:{n:'Scout',role:'리서처',bg:['#FFD98A','#E39A2D'],skin:'#E8B58D',hair:'#5A3A22',hf:'side',of:'#53703C',deco:'plain',acc:['cap','magnifier'],mouth:'grin'},
