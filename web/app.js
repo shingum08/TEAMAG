@@ -1012,6 +1012,7 @@
     if (m.authorKind === 'system') {
       if (m.meta?.designChoose) return `${dayLine}${designChooseHtml(m)}`;
       if (m.meta?.jamRound) return `${dayLine}${jamRoundHtml(m)}`;
+      if (m.meta?.usageReport) return `${dayLine}<div class="system usage-report">${String(m.text).split('\n').map((l) => `<div>${inline(l)}</div>`).join('')}</div>`;
       return `${dayLine}<div class="system ${m.meta?.error ? 'error' : ''}">${inline(m.text)}</div>`;
     }
     const files = [...(m.attachments || []), ...(m.files || [])];

@@ -84,7 +84,11 @@ const jamSize = () => Math.max(0, Math.min(3, Number(getPrefs().designJamSize ??
 
 // ---------- 사용량 상한 ----------
 export function fiveHourPercent() {
-  return summarizeUsage(getLastRateLimit())?.subscription?.fiveHour ?? null;
+  const sub = summarizeUsage(getLastRateLimit())?.subscription || {};
+  // 마지막으로 받은 값이 이미 초기화 시각을 지났으면 0으로 본다 (밤에 받은 80%가 아침까지 남아 있던 문제)
+  const r = Number(sub.fiveHourResetsAt);
+  if (r && (r < 1e12 ? r * 1000 : r) < Date.now()) return 0;
+  return sub.fiveHour ?? null;
 }
 export function usageBlocked() {
   const limit = getPrefs().pauseAtFiveHour;
@@ -408,6 +412,26 @@ function makeCanUseTool(member, job, base) {
 
 // ---------- 체인(사용자 요청 하나에서 이어지는 팀원 호출들) ----------
 const pendingBudget = new Map(); // roomId → 사용량이 모자라 보류한 요청
+const LEADER_PLAN_READ_BUDGET = 15_000; // 팀장은 계획할 때 목차만 본다 (원본·공용 자료 읽기는 팀원 몫)
+
+// 팀장 계획용: zip 목차를 지시에 바로 넣어 준다 → 팀장이 파일을 열지 않고 한 번에 나눠 맡긴다
+// (테스트에서 팀장이 공용 자료를 읽다가 예산을 다 써 아무에게도 맡기지 못했다)
+function zipBrief(room, attachments) {
+  const zs = attachments.filter((a) => a.unzipped);
+  if (!zs.length) return '';
+  const base = ensureRoomDir(room);
+  const parts = ['[첨부 zip — 서버가 미리 풀고 정리함]'];
+  for (const a of zs) {
+    let outline = '';
+    try { outline = fs.readFileSync(path.join(base, a.unzipped.outline), 'utf8'); } catch {}
+    const files = outline.split('\n## 큰 파일')[0].slice(0, 5000);
+    parts.push(`원본 폴더: ${a.unzipped.dir}/${a.unzipped.mini ? ' (테스트 모드: 파일마다 앞부분만)' : ''}`);
+    if ((a.unzipped.digests || []).length) parts.push(`공용 자료(팀원이 볼 것): ${a.unzipped.digests.join(', ')} · 목차 ${a.unzipped.outline}`);
+    if (files) parts.push(files);
+  }
+  parts.push('팀장은 원본이나 공용 자료를 직접 열지 않는다. 위 목록만 보고 분야별로 나눠 바로 @멘션으로 맡긴다. 지시에는 그 팀원이 볼 공용 자료·원본 위치를 적어 준다. 파일을 읽고 근거를 찾는 일은 팀원 몫이다.');
+  return parts.join('\n');
+}
 
 function newChain(roomId) {
   const chain = { id: randomUUID(), roomId, runs: 0, limitNotified: false, stopped: false, waiters: new Map(), calls: 0, tokens: 0, fiveStart: fiveHourPercent(), budgetPp: requestBudgetPp() };
@@ -541,7 +565,7 @@ function jobBudgetPp(chain, job, member) {
   const remaining = Math.max(0, total - used);
   let pp;
   if (job.opts.budgetPp) pp = job.opts.budgetPp;
-  else if (member.id === LEADER_ID) pp = job.reason === 'resume' ? Math.min(remaining, total * 0.3) : total * 0.15;
+  else if (member.id === LEADER_ID) pp = job.reason === 'resume' ? Math.min(remaining, total * 0.3) : total * 0.2;
   else if (job.reason === 'delegated') pp = remaining * 0.5;
   else if (job.opts.phase || job.opts.internal) pp = total * 0.06;
   else pp = remaining || total * 0.5;
@@ -727,7 +751,9 @@ async function runJob(job) {
     const saved = { instruction: job.instruction, opts: job.opts };
     const byBudget = Boolean(first.reply.budgetHit);
     job.instruction = `[마무리]\n${byBudget ? '이번 작업에 배정된 사용량을 다 써서' : `작업 단계 한도(${first.reply.maxTurns}단계)에 닿아`} 멈췄다. 이미 만든 파일은 그대로 두고, 지금까지 확인한 것으로 결과를 짧게 마무리해 답하라. 새 조사는 하지 않는다. 확인하지 못한 것은 "확인 못 함", 끝내지 못한 것은 "남은 일"로 적는다.`;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, continueTurns: byBudget ? 3 : CONTINUE_MAX_TURNS, ...(byBudget ? { budgetPp: 1.2 } : {}) };
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, continueTurns: byBudget ? 2 : CONTINUE_MAX_TURNS, ...(byBudget ? { budgetPp: 1.5 } : {}) };
+    const savedSeg = job.segUsed;
+    if (byBudget) job.segUsed = 0; // 마무리는 따로 정한 몫으로 (앞에서 쓴 양을 빼면 0이 돼 빈 답이 나왔다)
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
@@ -740,6 +766,7 @@ async function runJob(job) {
     } finally {
       job.instruction = saved.instruction;
       job.opts = saved.opts;
+      job.segUsed = savedSeg;
     }
   };
 
@@ -1337,15 +1364,20 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
       .then((takes) => {
         if (chain.stopped) return;
         const block = takesBlock(takes);
+        const zb = zipBrief(room, msg.attachments || []);
         schedule(chain, targets[0], {
           reason: 'user',
           triggerId: msg.id,
-          instruction: `[너에게 온 일]\n위 대화의 마지막 사용자 메시지(#${msg.id})에 답하라.${block ? `\n\n${block}` : ''}`,
+          instruction: `[너에게 온 일]\n위 대화의 마지막 사용자 메시지(#${msg.id})에 답하라.${block ? `\n\n${block}` : ''}${zb ? `\n\n${zb}` : ''}`,
+          opts: zb ? { readBudget: LEADER_PLAN_READ_BUDGET } : {},
         });
       });
     return { message: msg, jobs: [] };
   }
-  const created = targets.map((t) => schedule(chain, t, { reason: 'user', triggerId: msg.id })).filter(Boolean);
+  const zb = targets.length === 1 && targets[0].id === LEADER_ID ? zipBrief(room, msg.attachments || []) : '';
+  const created = targets
+    .map((t) => schedule(chain, t, zb ? { reason: 'user', triggerId: msg.id, instruction: `[너에게 온 일]\n위 대화의 마지막 사용자 메시지(#${msg.id})에 답하라.\n\n${zb}`, opts: { readBudget: LEADER_PLAN_READ_BUDGET } } : { reason: 'user', triggerId: msg.id }))
+    .filter(Boolean);
   return { message: msg, jobs: created.map(publicJob) };
 }
 

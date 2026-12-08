@@ -1118,3 +1118,7 @@ body { background: var(--bg); word-break: keep-all; -webkit-font-smoothing: anti
 @media (max-width: 560px) { .room-empty { padding: var(--s4) var(--s2); } .room-empty h2 { font-size: var(--f24); } }
 @media (prefers-reduced-motion: reduce) { .avatar.scene { animation: none; } }
 .sg-makers b { color: var(--ink); font-weight: 700; margin-right: 4px; }
+
+/* 사용량 보고: 줄마다 왼쪽 정렬 */
+.system.usage-report { text-align: left; max-width: 720px; }
+.system.usage-report div + div { margin-top: 2px; font-variant-numeric: tabular-nums; }

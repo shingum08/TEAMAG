@@ -45,5 +45,9 @@ export function usageReport(chainId, { fiveStart = null, fiveEnd = null, budgetP
   const head = `이번 요청 사용량: 약 ${c.pp.toFixed(1)}%p (추정)${budgetPp ? ` / 예산 ${budgetPp}%p` : ''}${real} · 처리 토큰 ${k(c.tokens)}`;
   if (!detail) return head;
   const rows = [...c.byMember.values()].filter((m) => m.tokens > 0).sort((a, b) => b.pp - a.pp);
-  return [head, ...rows.map((m) => `- ${m.member} (${[...m.models].join('+')}): ${m.pp.toFixed(1)}%p · 처리 ${k(m.tokens)} · 단계 ${m.turns} · 최대 기록 ${k(m.maxCtx)}${m.checkpoints ? ` · 이어 쓰기 ${m.checkpoints}번` : ''}`)].join('\n');
+  const big = rows.filter((m) => m.pp >= 0.1);
+  const small = rows.filter((m) => m.pp < 0.1);
+  const lines = big.map((m) => `- ${m.member} (${[...m.models].join('+')}): ${m.pp.toFixed(1)}%p · 처리 ${k(m.tokens)} · 단계 ${m.turns} · 최대 기록 ${k(m.maxCtx)}${m.checkpoints ? ` · 이어 쓰기 ${m.checkpoints}번` : ''}`);
+  if (small.length) lines.push(`- 그 밖에 ${small.length}명 (토픽 판단·검사 등): ${small.reduce((a, m) => a + m.pp, 0).toFixed(1)}%p · 처리 ${k(small.reduce((a, m) => a + m.tokens, 0))}`);
+  return [head, ...lines].join('\n');
 }
