@@ -6,6 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 const MAX_ENTRIES = 5000;
+const MINI_BYTES = 40 * 1024; // 테스트 모드에서 파일 하나에 남기는 양
 const MAX_TOTAL = 300 * 1024 * 1024; // 풀었을 때 합계 300MB까지 (압축 폭탄 방지)
 const TEXT_EXT = /\.(m?js|cjs|jsx|tsx?|vue|svelte|html?|css|scss|json|md|txt|py|java|kt|swift|go|rs|rb|php|c|cc|cpp|h|hpp|cs|sh|bat|ps1|ya?ml|toml|xml|svg|csv|sql|ini|env\.example|webmanifest)$/i;
 const SKIP_DIR = /(^|\/)(node_modules|\.git|__MACOSX|dist|build|\.next|\.cache)\//;
@@ -94,14 +95,64 @@ function indexOf(rel, text) {
 }
 
 // uploads/이름.zip → work/src_이름/ (이미 풀었으면 그대로). 결과: { dir, outline } 상대 경로
-export function ensureUnzipped(base, relZip) {
+// HTML에서 사람이 읽는 글만 꺼낸다 (스크립트·스타일 제거)
+function htmlText(html) {
+  return String(html)
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/button|\/a)[^>]*>/gi, '\n')
+    .replace(/<h([1-6])[^>]*>/gi, (m, n) => `\n${'#'.repeat(Math.min(Number(n) + 1, 6))} `)
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter((l) => l.length > 1)
+    .join('\n');
+}
+
+// 팀 공용 자료 (AI 사용량 0): 팀원마다 같은 원본을 따로 읽지 않도록 서버가 한 번 정리해 둔다
+function writeDigests(base, dirRel, files, stem) {
+  const out = [];
+  const cap = (t, n) => (t.length > n ? `${t.slice(0, n)}\n…(이후 생략 — 원본에서 Grep으로 찾는다)` : t);
+  const htmls = files.filter((f) => /\.html?$/i.test(f.rel));
+  // ① 화면 문구: 사용자에게 보이는 글
+  const screen = htmls.filter((f) => !/(terms|privacy|refund|licen|policy|약관|개인정보|환불)/i.test(f.rel));
+  if (screen.length) {
+    const body = screen.map((f) => `## ${f.rel}\n\n${cap(htmlText(f.data.toString('utf8')), 12000)}`).join('\n\n');
+    out.push([`자료_화면문구_${stem}.md`, `# 화면 문구 (서버가 HTML에서 글만 뽑음)\n원본: ${dirRel}/\n\n${cap(body, 40000)}\n`]);
+  }
+  // ② 약관·정책 본문
+  const rank = (r) => (/licen/i.test(r) ? 1 : 0);
+  const policy = htmls.filter((f) => /(terms|privacy|refund|licen|policy|약관|개인정보|환불)/i.test(f.rel)).sort((a, b) => rank(a.rel) - rank(b.rel));
+  if (policy.length) {
+    const body = policy.map((f) => `## ${f.rel}\n\n${cap(htmlText(f.data.toString('utf8')), /licen/i.test(f.rel) ? 5000 : 20000)}`).join('\n\n');
+    out.push([`자료_약관_${stem}.md`, `# 약관·정책 본문 (서버가 HTML에서 글만 뽑음)\n원본: ${dirRel}/\n\n${cap(body, 60000)}\n`]);
+  }
+  // ③ 요금·결제·한도 관련 줄 (위치 포함)
+  const money = [];
+  const re = /(₩|\d[\d,]*\s*원(?![가-힣])|요금|가격|구독|결제|환불|무료|유료|프리미엄|\b(premium|pricing|prices?|plans?|subscriptions?|checkout|trial|quota|toss|stripe|paddle|billing)\b)/i;
+  for (const f of files) {
+    if (!TEXT_EXT.test(f.rel) || money.length >= 300) continue;
+    const lines = f.data.toString('utf8').split('\n');
+    for (let i = 0; i < lines.length && money.length < 300; i++) {
+      const l = lines[i];
+      if (l.length > 600 || !re.test(l)) continue;
+      money.push(`- ${f.rel}:${i + 1}  ${l.trim().slice(0, 200)}`);
+    }
+  }
+  if (money.length) out.push([`자료_요금_${stem}.md`, `# 요금·결제·한도 관련 줄 (파일:줄)\n원본: ${dirRel}/ — 300줄까지\n\n${money.join('\n')}\n`]);
+  for (const [name, text] of out) fs.writeFileSync(path.join(base, 'work', name), text, 'utf8');
+  return out.map(([name]) => `work/${name}`);
+}
+
+export function ensureUnzipped(base, relZip, { mini = false } = {}) {
   if (!/\.zip$/i.test(relZip)) return null;
   const abs = path.join(base, relZip);
   if (!fs.existsSync(abs)) return null;
   const stem = path.basename(relZip).replace(/\.zip$/i, '').replace(/^\d{8}-\d{6}_/, '').replace(/[^\w가-힣.-]+/g, '_').slice(0, 60) || 'zip';
-  const dirRel = `work/src_${stem}`;
-  const outlineRel = `work/목차_${stem}.md`;
-  if (fs.existsSync(path.join(base, outlineRel))) return { dir: dirRel, outline: outlineRel };
+  const tag = mini ? `mini_${stem}` : stem;
+  const dirRel = `work/src_${tag}`;
+  const outlineRel = `work/목차_${tag}.md`;
+  const digestsOf = () => fs.readdirSync(path.join(base, 'work')).filter((n) => n.startsWith('자료_') && n.endsWith(`_${tag}.md`)).map((n) => `work/${n}`);
+  if (fs.existsSync(path.join(base, outlineRel))) return { dir: dirRel, outline: outlineRel, digests: digestsOf(), mini };
   const entries = readZip(fs.readFileSync(abs));
   const dirAbs = path.join(base, dirRel);
   const files = [];
@@ -110,9 +161,16 @@ export function ensureUnzipped(base, relZip) {
     if (!rel || SKIP_DIR.test(`${rel}/`) || SKIP_DIR.test(rel)) continue;
     const to = path.join(dirAbs, rel);
     if (!to.startsWith(dirAbs + path.sep)) continue;
+    // 테스트 모드: 텍스트 파일은 앞부분 40KB만 (줄 단위로 자름) — 같은 구조로 읽는 양을 줄여 반복 테스트
+    let data = e.data;
+    if (mini && TEXT_EXT.test(rel) && data.length > MINI_BYTES) {
+      const t = data.toString('utf8');
+      const cut = t.lastIndexOf('\n', MINI_BYTES);
+      data = Buffer.from(`${t.slice(0, cut > 0 ? cut : MINI_BYTES)}\n/* …(테스트 모드: 이후 생략) */\n`, 'utf8');
+    }
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.writeFileSync(to, e.data);
-    files.push({ rel, size: e.data.length, data: e.data });
+    fs.writeFileSync(to, data);
+    files.push({ rel, size: data.length, data });
   }
   files.sort((a, b) => a.rel.localeCompare(b.rel));
   const kb = (n) => (n >= 1024 * 1024 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
@@ -147,5 +205,6 @@ export function ensureUnzipped(base, relZip) {
   let md = out.join('\n');
   if (md.length > 40000) md = `${md.slice(0, 40000)}\n…(목차가 길어 이후 생략. Grep으로 찾는다)\n`;
   fs.writeFileSync(path.join(base, outlineRel), md, 'utf8');
-  return { dir: dirRel, outline: outlineRel };
+  const digests = writeDigests(base, dirRel, files, tag);
+  return { dir: dirRel, outline: outlineRel, digests, mini };
 }

@@ -400,7 +400,7 @@ export function projectNote(roomId, memberId) {
   const lines = [
     `[진행 중인 프로젝트: ${p.title}]`,
     `- 브리프 전문은 방 폴더의 ${BRIEF_FILE} 파일에 있다. 모든 결과물은 브리프를 따른다.`,
-    ...(p.attachments?.length ? [`- 사용자가 킥오프에 첨부한 참고 파일: ${p.attachments.map((a) => (a.unzipped ? `${a.path} (서버가 ${a.unzipped.dir}/ 에 풀어 둠, 목차 ${a.unzipped.outline} 먼저)` : a.path)).join(', ')} (필요하면 Read로 연다)`] : []),
+    ...(p.attachments?.length ? [`- 사용자가 킥오프에 첨부한 참고 파일: ${p.attachments.map((a) => (a.unzipped ? `${a.path} (서버가 ${a.unzipped.dir}/ 에 풀어 둠, 목차 ${a.unzipped.outline}${(a.unzipped.digests || []).length ? `·공용 자료 ${a.unzipped.digests.join(', ')}` : ''} 먼저)` : a.path)).join(', ')} (필요하면 Read로 연다)`] : []),
     brief.length > 3500 ? `${brief.slice(0, 3500)}\n…(이하 ${BRIEF_FILE} 참고)` : brief,
     '',
     '[작업 보드]',
@@ -563,7 +563,7 @@ function contextBlock(p) {
     '',
     '[브리프]',
     brief.length > 4000 ? `${brief.slice(0, 4000)}\n…(전문: ${BRIEF_FILE})` : brief,
-    ...(p.attachments?.length ? ['', `[사용자 첨부] ${p.attachments.map((a) => (a.unzipped ? `${a.path} (서버가 ${a.unzipped.dir}/ 에 풀어 둠, 목차 ${a.unzipped.outline} 먼저)` : a.path)).join(', ')} (필요하면 Read)`] : []),
+    ...(p.attachments?.length ? ['', `[사용자 첨부] ${p.attachments.map((a) => (a.unzipped ? `${a.path} (서버가 ${a.unzipped.dir}/ 에 풀어 둠, 목차 ${a.unzipped.outline}${(a.unzipped.digests || []).length ? `·공용 자료 ${a.unzipped.digests.join(', ')}` : ''} 먼저)` : a.path)).join(', ')} (필요하면 Read)`] : []),
     ...(p.meetingNotes ? ['', '[회의 결정사항]', String(p.meetingNotes).slice(0, 3000)] : []),
     '',
     '[작업 보드]',

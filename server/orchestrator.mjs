@@ -21,6 +21,7 @@ import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureUnzipped } from './unzip.mjs';
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
+import { meterCtx, chainUsage, usageReport, tokensFor } from './usageMeter.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
@@ -169,7 +170,7 @@ function transcriptFor(room, member, lastSeenId, hasSession) {
       m.authorKind === 'user' ? '사용자' : m.authorKind === 'system' ? '안내' : `${people[m.authorId]?.name || m.authorId}${m.authorId === member.id ? '(나)' : ''}`;
     let text = m.text.length > 2500 ? `${m.text.slice(0, 2500)}…(이하 생략)` : m.text;
     const extras = [];
-    if (m.attachments.length) extras.push(`첨부: ${m.attachments.map((a) => (a.unzipped ? `${a.path} → 서버가 ${a.unzipped.dir}/ 에 풀어 둠, 목차 ${a.unzipped.outline} (먼저 볼 것)` : a.path)).join(', ')}`);
+    if (m.attachments.length) extras.push(`첨부: ${m.attachments.map((a) => (a.unzipped ? `${a.path} → 서버가 ${a.unzipped.dir}/ 에 풀어 둠${a.unzipped.mini ? '(테스트 모드: 파일마다 앞부분만)' : ''}. 먼저 볼 것: 목차 ${a.unzipped.outline}${(a.unzipped.digests || []).length ? `, 공용 자료 ${a.unzipped.digests.join(', ')}` : ''}` : a.path)).join(', ')}`);
     if (m.files.length) extras.push(`만든 파일: ${m.files.map((f) => f.path).join(', ')}`);
     const line = `[#${m.id} ${who} ${hhmm(m.createdAt)}] ${text}${extras.length ? `\n  (${extras.join(' / ')})` : ''}`;
     if (used + line.length > settings.contextChars && lines.length) {
@@ -198,7 +199,9 @@ function roomNote(room, member, roomMembers, opts = {}) {
     `- 사용자가 보낸 첨부 파일은 ${UPLOADS_DIR} 폴더에 있다. 이미지와 PDF도 Read 도구로 열어 볼 수 있다.`,
     '- 큰 파일(코드, 시안 HTML, 긴 문서)은 통째로 Read하지 않는다. 한 번 읽은 내용은 이 방에서 일할 때마다 다시 읽혀 사용량이 계속 든다. Grep으로 필요한 곳을 찾고 Read에 offset·limit을 줘서 그 부분만 본다.',
     '- 100KB가 넘는 파일은 통째로 Read하면 막힌다(offset·limit 400줄 이하만 된다). zip 첨부는 서버가 work/src_이름/ 에 풀고 work/목차_이름.md 를 만들어 두니 직접 풀거나 목차·분할 스크립트를 만들지 않는다.',
-    '- 다른 팀원이 만든 정리 문서(인벤토리·목차·요약)가 있으면 원본 대신 그것을 기준으로 삼고, 원본은 근거를 확인할 곳만 Grep으로 본다. 같은 원본을 팀원마다 처음부터 다시 훑지 않는다.',
+    '- 서버가 만든 공용 자료(work/목차_·자료_화면문구_·자료_약관_·자료_요금_)와 다른 팀원의 정리 문서가 있으면 원본 대신 그것을 기준으로 삼고, 원본은 근거를 확인할 곳만 Grep으로 본다. 같은 원본을 팀원마다 처음부터 다시 훑지 않는다.',
+    '- 단계를 줄인다: 서로 상관없는 Grep·Read·검색은 한 번의 응답에서 여러 개를 한꺼번에 부른다. 단계마다 지금까지의 작업 기록 전체를 다시 읽으므로, 단계 수가 곧 사용량이다.',
+    '- 이 작업에는 사용량 예산이 있다. "[사용량 안내]"가 오면 새 조사를 멈추고 지금까지 확인한 것으로 마무리한다.',
     `- 작업 기록은 길어지면 자동으로 요약된다. 조사·탐색하며 확인한 사실은 ${WORK_DIR}/노트_${member.id}.md 에 위치(파일:줄·URL)와 한 줄 요지로 바로바로 적어 둔다. 요약된 뒤에는 이 노트의 위치를 보고 필요한 부분만 다시 꺼내 읽는다 (처음부터 다시 훑지 않는다).`,
     caps.includes('files')
       ? `- 사용자에게 줄 최종 결과물만 ${OUTPUTS_DIR} 폴더에 알기 쉬운 한국어 이름으로 저장하고, 답변에 파일 이름을 적는다. 스크립트·변환기·미리보기·임시 파일 같은 중간 작업물은 ${WORK_DIR} 폴더에 둔다 (사용자에게 보이지 않는다). 사용자가 요청하지 않은 변환기나 미리보기는 만들지 않는다.`
@@ -404,8 +407,10 @@ function makeCanUseTool(member, job, base) {
 }
 
 // ---------- 체인(사용자 요청 하나에서 이어지는 팀원 호출들) ----------
+const pendingBudget = new Map(); // roomId → 사용량이 모자라 보류한 요청
+
 function newChain(roomId) {
-  const chain = { id: randomUUID(), roomId, runs: 0, limitNotified: false, stopped: false, waiters: new Map(), calls: 0, tokens: 0, fiveStart: fiveHourPercent() };
+  const chain = { id: randomUUID(), roomId, runs: 0, limitNotified: false, stopped: false, waiters: new Map(), calls: 0, tokens: 0, fiveStart: fiveHourPercent(), budgetPp: requestBudgetPp() };
   chains.set(chain.id, chain);
   if (chains.size > 200) chains.delete(chains.keys().next().value);
   return chain;
@@ -453,7 +458,7 @@ function schedule(chain, member, ctx) {
   emitJob(job);
   const key = `${chain.roomId}:${member.id}`;
   const prev = lanes.get(key) || Promise.resolve();
-  const next = prev.then(() => runJob(job)).catch(() => {});
+  const next = prev.then(() => meterCtx.run({ chainId: chain.id }, () => runJob(job))).catch(() => {});
   lanes.set(key, next);
   return job;
 }
@@ -522,9 +527,27 @@ function afterReturned(chain, delegator, triggerId, waitedFor) {
 
 // ---------- 품질 검사 보조 ----------
 const REVISE_MAX_TURNS = 6;
-const REVIEW_MAX_TURNS = 25;
+const REVIEW_MAX_TURNS = 15;
 const LIGHT_REVISE_FROM = 60_000; // 작업 기록이 이보다 크면 보완은 새 대화에서
-const LEADER_COMPACT_AT = 80_000; // 팀장은 전체를 아울러 봐야 해서 조금 늦게 압축
+const LEADER_COMPACT_AT = 110_000; // Claude Code 자체 압축은 보조 (우리 체크포인트가 먼저)
+const CHECKPOINT_AT = 50_000; // 팀원 작업 기록이 이보다 커지면 노트로 정리하고 새 대화로
+const LEADER_CHECKPOINT_AT = 70_000;
+const MAX_SEGMENTS = 3;
+const TEST_MAX_MEMBERS = 2;
+// 이 작업에 줄 사용량(%p): 요청 예산에서 이미 쓴 만큼을 빼고 역할별로 나눈다
+function jobBudgetPp(chain, job, member) {
+  const total = chain?.budgetPp || requestBudgetPp();
+  const used = chain?.id ? chainUsage(chain.id).pp : 0;
+  const remaining = Math.max(0, total - used);
+  let pp;
+  if (job.opts.budgetPp) pp = job.opts.budgetPp;
+  else if (member.id === LEADER_ID) pp = job.reason === 'resume' ? Math.min(remaining, total * 0.3) : total * 0.15;
+  else if (job.reason === 'delegated') pp = remaining * 0.5;
+  else if (job.opts.phase || job.opts.internal) pp = total * 0.06;
+  else pp = remaining || total * 0.5;
+  return Math.max(0.8, Math.min(pp, Math.max(remaining, 0.8)));
+}
+export const requestBudgetPp = () => (getPrefs().testMode ? getPrefs().testBudgetPct || 8 : getPrefs().requestBudgetPct || 25);
 const EXPLORER_MODEL = 'haiku';
 const EXPLORER_MAX_TURNS = 30;
 const EXPLORER_READ_BUDGET = 400_000; // 탐색원은 싸니까 넉넉하게
@@ -634,7 +657,7 @@ async function runJob(job) {
       console.log(`[세션] ${member.name} @ ${room.name}: ${Math.round((Date.now() - Date.parse(cur.updated_at)) / 60000)}분 쉼, ${cur.ctx_tokens} 토큰 → 새 세션`);
     }
   }
-  const attempt = async (useSession) => {
+  const attemptOnce = async (useSession) => {
     const sess = db.getSession(room.id, member.id);
     const sessionId = useSession ? sess?.session_id : null;
     const lastSeen = sessionId ? sess?.last_seen_id || 0 : 0;
@@ -645,15 +668,18 @@ async function runJob(job) {
       ? instructionFor(job, people)
       : `[방 "${room.name}"의 새 대화]\n${transcript || '(새 메시지 없음)'}\n\n${instructionFor(job, people)}`;
     const delegated = job.reason === 'delegated' && room.kind === 'group';
+    const useModel = o.model || projectModelFor(room.id, member.id) || (delegated ? DELEGATE_MODEL : member.id === LEADER_ID ? leaderChatModel() : member.model);
+    const tools = o.noTools ? [] : (o.tools || toolsFor(member.capabilities)).filter((t) => !(o.dropTools || []).includes(t));
+    const budgetPp = tools.length ? jobBudgetPp(chain, job, member) : 0;
     const reply = await ask({
       systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers, job.opts) }),
       message: prompt,
-      model:
-        o.model ||
-        projectModelFor(room.id, member.id) ||
-        (delegated ? DELEGATE_MODEL : member.id === LEADER_ID ? leaderChatModel() : member.model),
+      model: useModel,
+      tokenBudget: budgetPp ? Math.max(20_000, tokensFor(useModel, budgetPp) - (job.segUsed || 0)) : 0,
+      checkpointAt: tools.length && !o.noCheckpoint && (job.segments || 0) < MAX_SEGMENTS ? (member.id === LEADER_ID ? LEADER_CHECKPOINT_AT : CHECKPOINT_AT) : 0,
+      notesPath: `${WORK_DIR}/노트_${member.id}.md`,
       effort: o.effort || (member.id === LEADER_ID ? leaderEffort() : undefined),
-      tools: o.noTools ? [] : (o.tools || toolsFor(member.capabilities)).filter((t) => !(o.dropTools || []).includes(t)),
+      tools,
       readBudget: o.readBudget,
       compactAt: member.id === LEADER_ID ? LEADER_COMPACT_AT : undefined,
       resumeCost: sessionId && !o.fresh ? sess?.cost_total || 0 : 0,
@@ -699,8 +725,9 @@ async function runJob(job) {
     emitJob(job);
     const sess = first.reply.sessionId;
     const saved = { instruction: job.instruction, opts: job.opts };
-    job.instruction = `[마무리]\n작업 단계 한도(${first.reply.maxTurns}단계)에 닿아 멈췄다. 이미 만든 파일은 그대로 두고, 남은 핵심만 짧게 마무리해 결과를 답하라. 새 조사나 큰 작업은 벌이지 않는다. 끝내지 못한 것은 "남은 일"로 적는다.`;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, continueTurns: CONTINUE_MAX_TURNS };
+    const byBudget = Boolean(first.reply.budgetHit);
+    job.instruction = `[마무리]\n${byBudget ? '이번 작업에 배정된 사용량을 다 써서' : `작업 단계 한도(${first.reply.maxTurns}단계)에 닿아`} 멈췄다. 이미 만든 파일은 그대로 두고, 지금까지 확인한 것으로 결과를 짧게 마무리해 답하라. 새 조사는 하지 않는다. 확인하지 못한 것은 "확인 못 함", 끝내지 못한 것은 "남은 일"로 적는다.`;
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, continueTurns: byBudget ? 3 : CONTINUE_MAX_TURNS, ...(byBudget ? { budgetPp: 1.2 } : {}) };
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
@@ -736,6 +763,42 @@ async function runJob(job) {
       job.instruction = saved.instruction;
       job.opts = saved.opts;
     }
+  };
+
+  // ── 체크포인트 이어 쓰기 (직접 하는 압축) ──
+  // 작업 기록이 커지면(약 5만 토큰) 팀원이 노트를 정리하고 멈춘다 → 지시 + 노트만 들고 새 대화에서 이어 간다.
+  // 단계마다 기록 전체를 다시 읽으므로, 기록을 작게 유지하는 것이 사용량을 가장 크게 줄인다. 원문은 노트의 위치로 다시 꺼내 읽는다.
+  const attempt = async (useSession) => {
+    let out = await attemptOnce(useSession);
+    let total = { ...out.reply, usage: { ...out.reply.usage } };
+    while (out.reply.checkpoint && (job.segments || 0) < MAX_SEGMENTS && !job.controller.signal.aborted) {
+      job.segments = (job.segments || 0) + 1;
+      job.segUsed = (job.segUsed || 0) + (out.reply.processedTokens || 0);
+      const notes = `${WORK_DIR}/노트_${member.id}.md`;
+      job.activity.push({ at: new Date().toISOString(), text: `작업 기록을 노트로 정리하고 새 대화에서 이어 갑니다 (${job.segments}번째)` });
+      emitJob(job);
+      const saved = { instruction: job.instruction, opts: job.opts };
+      job.instruction = [
+        `[이어서 하기 ${job.segments}] 작업 기록이 길어져 노트로 정리해 두었다. 처음부터 다시 조사하지 않는다.`,
+        `1. 먼저 ${notes} 를 읽는다 (확인한 사실·위치·남은 일).`,
+        '2. 남은 일을 이어서 한다. 노트에 없는 원문은 적힌 위치를 보고 필요한 부분만 다시 꺼내 읽는다.',
+        '3. 결과물을 완성해 처음 답하듯 답한다.',
+        '',
+        '[맡은 일]',
+        taskText({ ...job, instruction: saved.instruction }, member).slice(0, 4000),
+        ...(job.opts.extraNote ? ['', job.opts.extraNote] : []),
+      ].join('\n');
+      job.opts = { ...job.opts, noTranscript: true, fresh: true };
+      try {
+        out = await attemptOnce(false);
+      } finally {
+        job.instruction = saved.instruction;
+        job.opts = saved.opts;
+      }
+      for (const k of Object.keys(total.usage)) total.usage[k] += out.reply.usage[k] || 0;
+      total = { ...out.reply, usage: total.usage, toolCalls: total.toolCalls + out.reply.toolCalls, costUsd: (total.costUsd || 0) + (out.reply.costUsd || 0), processedTokens: (total.processedTokens || 0) + (out.reply.processedTokens || 0) };
+    }
+    return { ...out, reply: total };
   };
 
   // ── 탐색과 판단 분리 (A안) ──
@@ -861,7 +924,7 @@ async function runJob(job) {
     }
     if (outcome.reply.incomplete && !job.controller.signal.aborted) outcome = await finishUp(outcome);
     let { reply, latestId } = outcome;
-    if (reply.incomplete) reply.text = `${reply.text || ''}\n\n(작업 단계 한도에 닿아 일부만 마쳤습니다. 만든 파일은 방 폴더에 있습니다. "이어서 해줘"라고 하면 계속합니다.)`.trim();
+    if (reply.incomplete) reply.text = `${reply.text || ''}\n\n(${reply.budgetHit ? '배정된 사용량을 다 써서' : '작업 단계 한도에 닿아'} 일부만 마쳤습니다. 만든 파일은 방 폴더에 있습니다. "이어서 해줘"라고 하면 계속합니다.)`.trim();
 
     // 결과 파일: 직접 쓴 파일 + (명령 실행 권한이 있으면) 그동안 새로 생긴 파일
     const files = new Map();
@@ -1003,6 +1066,16 @@ async function runJob(job) {
         ...(quality ? { quality } : {}),
       },
     });
+    // 요청이 끝나 채널에 최종 답이 올라가면 사용량 보고를 붙인다 (테스트 모드면 팀원별로 자세히)
+    if (!threadId && !job.opts.phase && !chain.reported) {
+      chain.reported = true;
+      const fiveStart = chain.fiveStart ?? null;
+      setTimeout(() => {
+        const text = usageReport(chain.id, { fiveStart, fiveEnd: fiveHourPercent(), budgetPp: chain.budgetPp, detail: Boolean(getPrefs().testMode) });
+        // 가벼운 대화(1%p 미만)는 테스트 모드가 아니면 보고를 붙이지 않는다
+        if (text && (getPrefs().testMode || chainUsage(chain.id).pp >= 1)) postSystem(room.id, text, { usageReport: true });
+      }, 1500);
+    }
     // 이 팀원이 실제로 본 마지막 메시지까지만 '읽음'으로 둔다.
     // (일하는 동안 다른 팀원이 올린 메시지는 다음 차례에 보이도록)
     if (!job.opts.noSession) db.saveSession(room.id, member.id, { sessionId: reply.sessionId, lastSeenId: latestId, ctxTokens: reply.contextTokens || null, costTotal: reply.costTotal ?? null });
@@ -1068,6 +1141,18 @@ async function runJob(job) {
           const taken = new Set(group.map((m) => m.id));
           targets = targets.filter((t) => !taken.has(t.id));
         }
+        // 테스트 모드: 팀원은 2명까지만 (나머지 분야는 다음 테스트에서)
+        if (getPrefs().testMode && targets.length > TEST_MAX_MEMBERS) {
+          const dropped = targets.slice(TEST_MAX_MEMBERS);
+          targets = targets.slice(0, TEST_MAX_MEMBERS);
+          jamThreadNote(room.id, chain.threadId || null, `테스트 모드라 ${targets.map(callName).join(', ')} 님만 진행합니다. ${dropped.map(callName).join(', ')} 님은 다음 테스트에서 따로 불러 주세요.`);
+        }
+        // 사용량 예산: 남은 예산에서 팀장 마무리 몫(20%)을 빼고 팀원끼리 나눈다
+        {
+          const total = chain.budgetPp || requestBudgetPp();
+          const avail = Math.max(0, total * 0.8 - chainUsage(chain.id).pp);
+          chain.memberPp = Math.max(0.8, avail / Math.max(1, targets.length));
+        }
         // Opus·Fable은 한 요청에 1명까지: 넘치면 sonnet으로 낮추고 알린다 (같은 일이 sonnet이면 사용량이 절반 정도)
         const lowered = [];
         for (const t of targets) {
@@ -1079,7 +1164,7 @@ async function runJob(job) {
         if (lowered.length) jamThreadNote(room.id, chain.threadId || null, `사용량을 아끼려고 ${lowered.join(', ')} 님은 Opus 대신 Sonnet으로 진행합니다${opusPerRequest() ? ' (한 요청에 Opus는 팀원 1명까지)' : ' (팀 운영 설정에서 \'팀원도 Opus 쓰기\'를 켜면 1명까지 Opus)'}.`);
         for (const t of targets) {
           const g = grades.get(t.id);
-          const child = schedule(chain, t, { reason: 'delegated', triggerId: msg.id, delegatorId: member.id, opts: g ? { model: g.model, ...(g.effort ? { effort: g.effort } : {}) } : {} });
+          const child = schedule(chain, t, { reason: 'delegated', triggerId: msg.id, delegatorId: member.id, opts: { ...(g ? { model: g.model, ...(g.effort ? { effort: g.effort } : {}) } : {}), budgetPp: chain.memberPp } });
           if (child) child.siblings = ids;
           else chain.waiters.get(member.id)?.delete(t.id);
         }
@@ -1134,7 +1219,7 @@ export function withUnzipped(room, attachments = []) {
   return attachments.map((a) => {
     if (!/\.zip$/i.test(a.path || '')) return a;
     try {
-      const z = ensureUnzipped(base, a.path);
+      const z = ensureUnzipped(base, a.path, { mini: Boolean(getPrefs().testMode) });
       return z ? { ...a, unzipped: z } : a;
     } catch (err) {
       console.warn('[zip] 풀기 실패:', a.path, err.message);
@@ -1156,7 +1241,7 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
   }
 
   attachments = withUnzipped(room, attachments);
-  const msg = db.addMessage({ roomId, authorKind: 'user', text, attachments, threadId });
+  let msg = db.addMessage({ roomId, authorKind: 'user', text, attachments, threadId });
   broadcast('message', msg);
   if (threadId) broadcast('thread', db.threadSummary(roomId, threadId));
   const blocked = usageBlocked();
@@ -1167,6 +1252,31 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
       { usageBlocked: true },
     );
     return { message: msg, jobs: [] };
+  }
+
+  // 5시간 남은 사용량이 이 요청의 예산보다 적으면 먼저 묻는다 (어제처럼 한도에 걸려 끝내지 못하는 일을 막는다)
+  let budgetOverride = null;
+  {
+    const said = String(text || '').trim();
+    const pend = pendingBudget.get(roomId);
+    const sub = summarizeUsage(getLastRateLimit())?.subscription || {};
+    const resetAt = sub.fiveHourResetsAt ? new Date(Number(sub.fiveHourResetsAt) * (Number(sub.fiveHourResetsAt) < 1e12 ? 1000 : 1)) : null;
+    const five = resetAt && resetAt.getTime() < Date.now() ? 0 : fiveHourPercent();
+    if (pend && /^(그래도\s*)?진행$|^줄여서\s*진행$/.test(said)) {
+      pendingBudget.delete(roomId);
+      if (/줄여서/.test(said) && five != null) budgetOverride = Math.max(2, Math.floor(100 - five - 3));
+      ({ text, attachments, threadId } = pend);
+      msg = pend.msg;
+    } else if (five != null && 100 - five < requestBudgetPp() && !threadId) {
+      pendingBudget.set(roomId, { msg, text, attachments, threadId });
+      const left = Math.max(0, Math.round(100 - five));
+      postSystem(
+        roomId,
+        `5시간 사용량이 ${left}%p 남았습니다${resetAt ? ` (초기화 ${hhmm(resetAt.toISOString())})` : ''}. 이 요청의 예산은 ${requestBudgetPp()}%p라 중간에 한도에 걸릴 수 있습니다.\n그래도 하려면 "진행", 남은 만큼(약 ${Math.max(2, left - 3)}%p)으로 줄여서 하려면 "줄여서 진행"이라고 보내 주세요. 초기화 뒤에 하려면 그대로 두셔도 됩니다.`,
+        { budgetAsk: true },
+      );
+      return { message: msg, jobs: [] };
+    }
   }
 
   let targets;
@@ -1183,6 +1293,8 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     return { message: msg, jobs: [] };
   }
   const chain = newChain(roomId);
+  if (budgetOverride) chain.budgetPp = budgetOverride;
+  meterCtx.enterWith({ chainId: chain.id }); // 토픽 공유·잼·협업도 이 요청의 사용량으로 센다
   if (room.kind === 'group') {
     // 단체방: 이 요청이 스레드가 된다. 팀원끼리의 대화는 스레드에, 최종 답은 채널에.
     chain.threadId = threadId || msg.id;

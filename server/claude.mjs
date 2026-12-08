@@ -5,6 +5,7 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { PATHS, ensureFolders } from './paths.mjs';
 import { readGuardHooks } from './readGuard.mjs';
+import { meterCtx, addUsage } from './usageMeter.mjs';
 
 // 팀원 능력(capabilities) → 실제로 쓸 수 있는 Claude Code 도구
 const CAPABILITY_TOOLS = {
@@ -175,7 +176,7 @@ function describeActivity(name, input = {}) {
  * @param {Function} [p.onStart] 동시 실행 대기가 끝나고 실제로 시작할 때
  */
 // 자동 압축 시점: Claude Code는 (문맥 창 20만 - 출력 여유 2만) × 비율에서 압축한다 → 원하는 토큰 수를 비율로 바꾼다
-export const COMPACT_AT = 60_000;
+export const COMPACT_AT = 90_000; // 보조 장치: 서버 체크포인트(5만)가 먼저 동작한다
 export const compactPct = (tokens) => Math.max(10, Math.min(90, Math.round((tokens / 180_000) * 100)));
 
 // 이어간 세션은 total_cost_usd가 그 세션 전체의 누적값이라, 이번 호출분만 뺀다.
@@ -201,6 +202,9 @@ export async function ask({
   resumeCost, // 이어가는 세션의 지난 누적 비용 (SDK는 이어간 세션의 비용을 누적으로 알려 준다)
   readBudget, // 이 호출에서 큰 파일을 읽을 수 있는 총 글자 수 (없으면 기본값)
   compactAt = COMPACT_AT, // 작업 기록이 이 토큰 수를 넘으면 자동 압축 (0 = 기본값 그대로)
+  tokenBudget = 0, // 이 호출에서 처리할 수 있는 토큰 (80%에 마무리 안내, 100%에 조사 도구 차단, 130%에 중단)
+  checkpointAt = 0, // 작업 기록이 이 크기를 넘으면 노트를 정리하고 멈추게 한다 (서버가 새 대화로 이어 감)
+  notesPath = '', // 체크포인트 때 정리할 노트 파일
   maxTurns = 40,
   timeoutMs = 15 * 60 * 1000,
   signal,
@@ -229,7 +233,43 @@ export async function ask({
   let rateLimit = null;
   let toolCalls = 0;
 
+  const meter = { processed: 0, turns: 0, maxCtx: 0, lastCtx: 0, seen: new Set(), warned: false, checkpoint: false, budgetHit: false, hardStop: false };
   try {
+    // ── 계량: 단계마다 읽은 기록 + 출력 = 처리한 토큰 (구독 사용량은 이것에 비례) ──
+    const ONLY_WRITE = /^(Write|Edit|MultiEdit|TodoWrite)$/;
+    const hooks = (() => {
+      const h = tools.includes('Read') ? readGuardHooks(cwd, readBudget ? { budget: readBudget } : {}) : { PreToolUse: [] };
+      if (!tools.length || (!tokenBudget && !checkpointAt)) return tools.includes('Read') ? h : null;
+      h.PreToolUse.push({
+        matcher: '*',
+        hooks: [async (input) => {
+          const name = input?.tool_name || '';
+          if (ONLY_WRITE.test(name)) return {};
+          if (meter.checkpoint) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `체크포인트입니다. 더 조사하지 말고 ${notesPath || '작업 노트'}에 정리한 뒤 "[체크포인트]"라고만 답하세요.` } };
+          if (tokenBudget && meter.processed >= tokenBudget) {
+            meter.budgetHit = true;
+            return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '이번 작업에 배정된 사용량을 다 썼습니다. 더 조사하지 말고 지금까지 확인한 것으로 결과를 작성해 답하세요 (확인 못 한 부분은 "확인 못 함"으로 표시).' } };
+          }
+          return {};
+        }],
+      });
+      h.PostToolUse = [{
+        matcher: '*',
+        hooks: [async () => {
+          if (checkpointAt && !meter.checkpoint && meter.lastCtx >= checkpointAt && !(tokenBudget && meter.processed >= tokenBudget * 0.8)) {
+            meter.checkpoint = true;
+            return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: `[체크포인트] 작업 기록이 약 ${Math.round(meter.lastCtx / 1000)}k 토큰으로 커졌습니다. 지금까지 확인한 사실(위치 파일:줄·URL과 한 줄 요지)과 아직 남은 일을 ${notesPath || '작업 노트 파일'}에 정리(Write 또는 Edit)한 뒤, 답변으로 "[체크포인트]"라고만 쓰고 멈추세요. 서버가 노트를 들고 새 대화에서 이어서 일하게 합니다. 결과물을 지금 완성하려 하지 마세요.` } };
+          }
+          if (tokenBudget && !meter.warned && meter.processed >= tokenBudget * 0.8) {
+            meter.warned = true;
+            return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: '[사용량 안내] 이번 작업에 배정된 사용량의 80%를 썼습니다. 새 조사는 최소로 하고, 지금까지 확인한 것으로 결과를 마무리하세요.' } };
+          }
+          return {};
+        }],
+      }];
+      return h;
+    })();
+
     const q = query({
       prompt: message,
       options: {
@@ -254,7 +294,7 @@ export async function ask({
         abortController,
         ...(resume ? { resume } : {}),
         // 큰 파일을 통째로 읽지 못하게 막는다 (Grep + 부분 읽기로 유도)
-        ...(tools.includes('Read') ? { hooks: readGuardHooks(cwd, readBudget ? { budget: readBudget } : {}) } : {}),
+        ...(hooks ? { hooks } : {}),
       },
     });
 
@@ -270,6 +310,19 @@ export async function ask({
       } else if (m.type === 'assistant') {
         const u = m.message?.usage;
         if (u) lastContext = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+        // 한 단계의 답이 블록마다 따로 오므로 message id로 한 번만 센다
+        const mid = m.message?.id;
+        if (u && mid && !meter.seen.has(mid)) {
+          meter.seen.add(mid);
+          meter.turns += 1;
+          meter.lastCtx = lastContext;
+          meter.maxCtx = Math.max(meter.maxCtx, lastContext);
+          meter.processed += lastContext + (u.output_tokens || 0);
+          if (tokenBudget && meter.processed >= tokenBudget * 1.3 && !meter.hardStop) {
+            meter.hardStop = true; // 안내·차단에도 계속 쓰면 멈춘다
+            abortController.abort();
+          }
+        }
         for (const block of m.message?.content ?? []) {
           if (block.type === 'text') text += block.text;
           if (block.type === 'tool_use') {
@@ -294,6 +347,7 @@ export async function ask({
       }
     } catch (err) {
       if (/maximum number of turns|max_turns/i.test(String(err?.message || err))) maxHit = true;
+      else if (meter.hardStop) maxHit = true; // 예산 초과로 우리가 멈춘 것: 지금까지 쓴 글을 돌려준다
       else throw err;
     }
     if (result?.subtype === 'error_max_turns') maxHit = true;
@@ -319,6 +373,11 @@ export async function ask({
       numTurns: result?.num_turns ?? null,
       toolCalls,
       contextTokens: lastContext,
+      processedTokens: meter.processed,
+      turns: meter.turns,
+      maxContext: meter.maxCtx,
+      checkpoint: meter.checkpoint,
+      budgetHit: meter.budgetHit || meter.hardStop,
       usage: {
         inputTokens: usage.input_tokens ?? 0,
         outputTokens: usage.output_tokens ?? 0,
@@ -340,8 +399,16 @@ export async function ask({
       costUsd: reply.costUsd,
       durationMs: reply.durationMs,
       toolCalls,
+      processed: meter.processed,
+      turns: meter.turns,
+      maxCtx: meter.maxCtx,
+      ...(meter.checkpoint ? { checkpoint: true } : {}),
+      ...(reply.budgetHit ? { budgetHit: true } : {}),
+      ...(tokenBudget ? { tokenBudget } : {}),
+      chainId: meterCtx.getStore()?.chainId || null,
       rateLimit,
     });
+    addUsage(meterCtx.getStore()?.chainId, { member: memberName || memberId || '?', model: reply.model, processed: meter.processed, turns: meter.turns, maxCtx: meter.maxCtx, checkpoints: meter.checkpoint ? 1 : 0 });
     return reply;
   } catch (err) {
     const aborted = abortController.signal.aborted;
@@ -357,7 +424,10 @@ export async function ask({
       error: String(error.message || error),
       durationMs: Date.now() - started,
       toolCalls,
+      processed: meter?.processed || 0,
+      chainId: meterCtx.getStore()?.chainId || null,
     });
+    if (meter?.processed) addUsage(meterCtx.getStore()?.chainId, { member: memberName || memberId || '?', model, processed: meter.processed, turns: meter.turns, maxCtx: meter.maxCtx });
     throw error;
   } finally {
     clearTimeout(timer);

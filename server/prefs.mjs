@@ -14,8 +14,11 @@ const DEFAULTS = {
   designRelayOwnerGate: true, // 방향 스펙이 나오면 사용자에게 고르게 할지 (끄면 팀장이 고른다). 기본 켬: 사용자 취향이 최종안에서 빠지던 문제
   leaderModel: 'opus', // 팀장 모델 (팀의 중심)
   leaderEffort: 'high', // 팀장 노력
-  memberOpus: true, // 팀원 1명까지 Opus 허용 (탐색은 탐색원이 하고 전문가는 작은 기록으로 판단만 하므로 감당 가능). 끄면 팀원은 Sonnet 이하
-  explorer: true, // 큰 원본(zip·큰 첨부)을 다루는 위임 일은 탐색원(Haiku)이 근거를 먼저 모은다
+  memberOpus: true, // 팀원 1명까지 Opus 허용. 예산이 %p 단위라 Opus 팀원은 같은 예산에서 덜 읽는다. 끄면 팀원은 Sonnet 이하
+  explorer: false, // 팀원별 탐색원 (기본 끔: 구독 사용량은 모델보다 읽는 양에 비례해, 탐색원 5명이 각자 읽으면 오히려 두 배가 됐다)
+  requestBudgetPct: 25, // 요청 하나에 쓸 5시간 사용량 예산(%p). 팀원별로 나누고 80%에 마무리 안내, 다 쓰면 조사 중단
+  testMode: false, // 테스트 모드: 축소 재료, 팀원 2명까지, 예산 testBudgetPct, 팀원별 사용량 보고
+  testBudgetPct: 8,
   topicShare: true, // 새 요청을 모든 팀원이 보고 짧게 판단만 남긴다 (가벼운 모델)
   topicModel: 'haiku', // 토픽 공유에 쓰는 모델
   crossComments: true, // 결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 반영한다
@@ -49,7 +52,7 @@ export function setPrefs(patch = {}) {
     if (Number.isFinite(n) && n >= 0 && n <= 3) next.designJamSize = n;
   }
   if (['relay', 'bakeoff'].includes(patch.designJamMode)) next.designJamMode = patch.designJamMode;
-  for (const [key, lo, hi] of [['designRelayRounds', 1, 3], ['designRelayAdvisers', 1, 2]]) {
+  for (const [key, lo, hi] of [['designRelayRounds', 1, 3], ['designRelayAdvisers', 1, 2], ['requestBudgetPct', 3, 100], ['testBudgetPct', 2, 50]]) {
     if (patch[key] === undefined) continue;
     const n = Math.round(Number(patch[key]));
     if (Number.isFinite(n) && n >= lo && n <= hi) next[key] = n;
@@ -58,7 +61,7 @@ export function setPrefs(patch = {}) {
   if (['opus', 'sonnet', 'fable'].includes(patch.leaderModel)) next.leaderModel = patch.leaderModel;
   if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.leaderEffort)) next.leaderEffort = patch.leaderEffort;
   if (['haiku', 'sonnet'].includes(patch.topicModel)) next.topicModel = patch.topicModel;
-  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'memberOpus', 'explorer']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
+  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'memberOpus', 'explorer', 'testMode']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
   ensureFolders();
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
   cache = next;
