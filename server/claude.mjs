@@ -233,7 +233,7 @@ export async function ask({
   let rateLimit = null;
   let toolCalls = 0;
 
-  const meter = { processed: 0, turns: 0, maxCtx: 0, lastCtx: 0, seen: new Set(), warned: false, checkpoint: false, budgetHit: false, hardStop: false };
+  const meter = { processed: 0, turns: 0, maxCtx: 0, lastCtx: 0, firstCtx: 0, seen: new Set(), warned: false, checkpoint: false, budgetHit: false, hardStop: false };
   try {
     // ── 계량: 단계마다 읽은 기록 + 출력 = 처리한 토큰 (구독 사용량은 이것에 비례) ──
     const ONLY_WRITE = /^(Write|Edit|MultiEdit|TodoWrite)$/;
@@ -256,7 +256,8 @@ export async function ask({
       h.PostToolUse = [{
         matcher: '*',
         hooks: [async () => {
-          if (checkpointAt && !meter.checkpoint && meter.lastCtx >= checkpointAt && !(tokenBudget && meter.processed >= tokenBudget * 0.8)) {
+          // 체크포인트는 '시작할 때보다 늘어난 양'으로 본다 (시작 기록 자체가 수만 토큰이라, 절대값으로 보면 매 단계 체크포인트가 걸려 오히려 비쌌다)
+          if (checkpointAt && !meter.checkpoint && meter.turns >= 3 && meter.lastCtx - meter.firstCtx >= checkpointAt && !(tokenBudget && meter.processed >= tokenBudget * 0.7)) {
             meter.checkpoint = true;
             return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: `[체크포인트] 작업 기록이 약 ${Math.round(meter.lastCtx / 1000)}k 토큰으로 커졌습니다. 지금까지 확인한 사실(위치 파일:줄·URL과 한 줄 요지)과 아직 남은 일을 ${notesPath || '작업 노트 파일'}에 정리(Write 또는 Edit)한 뒤, 답변으로 "[체크포인트]"라고만 쓰고 멈추세요. 서버가 노트를 들고 새 대화에서 이어서 일하게 합니다. 결과물을 지금 완성하려 하지 마세요.` } };
           }
@@ -315,6 +316,7 @@ export async function ask({
         if (u && mid && !meter.seen.has(mid)) {
           meter.seen.add(mid);
           meter.turns += 1;
+          if (meter.turns === 1) meter.firstCtx = lastContext;
           meter.lastCtx = lastContext;
           meter.maxCtx = Math.max(meter.maxCtx, lastContext);
           meter.processed += lastContext + (u.output_tokens || 0);
@@ -374,6 +376,7 @@ export async function ask({
       toolCalls,
       contextTokens: lastContext,
       processedTokens: meter.processed,
+      firstContext: meter.firstCtx,
       turns: meter.turns,
       maxContext: meter.maxCtx,
       checkpoint: meter.checkpoint,
@@ -402,13 +405,16 @@ export async function ask({
       processed: meter.processed,
       turns: meter.turns,
       maxCtx: meter.maxCtx,
+      firstCtx: meter.firstCtx, // 첫 단계에서 읽은 기록 = 시스템 지시+도구 정의+대화 (진단용)
+      toolDefs: (init?.tools || []).length,
+      mcp: (init?.mcp_servers || []).map((x) => `${x.name}:${x.status}`),
       ...(meter.checkpoint ? { checkpoint: true } : {}),
       ...(reply.budgetHit ? { budgetHit: true } : {}),
       ...(tokenBudget ? { tokenBudget } : {}),
       chainId: meterCtx.getStore()?.chainId || null,
       rateLimit,
     });
-    addUsage(meterCtx.getStore()?.chainId, { member: memberName || memberId || '?', model: reply.model, processed: meter.processed, turns: meter.turns, maxCtx: meter.maxCtx, checkpoints: meter.checkpoint ? 1 : 0 });
+    addUsage(meterCtx.getStore()?.chainId, { member: memberName || memberId || '?', model: reply.model, processed: meter.processed, turns: meter.turns, maxCtx: meter.maxCtx, firstCtx: meter.firstCtx, checkpoints: meter.checkpoint ? 1 : 0 });
     return reply;
   } catch (err) {
     const aborted = abortController.signal.aborted;

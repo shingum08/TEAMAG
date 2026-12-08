@@ -21,7 +21,7 @@ import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureUnzipped } from './unzip.mjs';
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
-import { meterCtx, chainUsage, usageReport, tokensFor } from './usageMeter.mjs';
+import { meterCtx, chainUsage, usageReport, tokensFor, ppOf } from './usageMeter.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
@@ -443,7 +443,10 @@ function newChain(roomId) {
 function schedule(chain, member, ctx) {
   if (chain.stopped) return null;
   const cap = chain.maxRuns || settings.maxAgentRunsPerRequest;
-  if (chain.runs >= cap) {
+  // 팀장의 최종 정리는 한도에 걸려도 한 번은 한다 (팀원 결과를 받고도 정리 없이 끝나던 문제)
+  const finalLeader = member.id === LEADER_ID && ctx.reason === 'resume' && !chain.finalForced;
+  if (chain.runs >= cap && finalLeader) chain.finalForced = true;
+  else if (chain.runs >= cap) {
     if (!chain.limitNotified) {
       chain.limitNotified = true;
       postSystem(
@@ -540,7 +543,8 @@ function afterReturned(chain, delegator, triggerId, waitedFor) {
     if (note) opts.resumeNote = note;
     schedule(chain, delegator, { reason: 'resume', triggerId, waitedFor, opts });
   };
-  if (results.length < 2 || !getPrefs().crossComments) return resume();
+  // 요청 예산의 80%를 넘겼으면 상호 코멘트는 건너뛰고 팀장 정리로 간다
+  if (results.length < 2 || !getPrefs().crossComments || chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp()) * 0.8) return resume();
   runCrossComments(chain.roomId, { chain, results })
     .then((r) => resume(r.comments.length ? `팀원들이 서로의 결과에 댓글 ${r.comments.length}개를 남겼고, 파일을 만든 팀원 ${r.applied.length}명이 반영했다(위 대화 참고). 글로만 답한 팀원에게 달린 댓글은 네가 최종 보고에 반영한다. 최종 보고 끝에 반영한 코멘트를 한 줄로 적는다.` : null))
     .catch((err) => {
@@ -565,10 +569,11 @@ function jobBudgetPp(chain, job, member) {
   const remaining = Math.max(0, total - used);
   let pp;
   if (job.opts.budgetPp) pp = job.opts.budgetPp;
-  else if (member.id === LEADER_ID) pp = job.reason === 'resume' ? Math.min(remaining, total * 0.3) : total * 0.2;
+  else if (member.id === LEADER_ID) pp = job.reason === 'resume' ? Math.max(total * 0.15, Math.min(remaining, total * 0.3)) : total * 0.2; // 최종 정리 몫은 넘쳐도 보장
   else if (job.reason === 'delegated') pp = remaining * 0.5;
   else if (job.opts.phase || job.opts.internal) pp = total * 0.06;
   else pp = remaining || total * 0.5;
+  if (member.id === LEADER_ID && job.reason === 'resume') return pp;
   return Math.max(0.8, Math.min(pp, Math.max(remaining, 0.8)));
 }
 export const requestBudgetPp = () => (getPrefs().testMode ? getPrefs().testBudgetPct || 8 : getPrefs().requestBudgetPct || 25);
@@ -699,7 +704,8 @@ async function runJob(job) {
       systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers, job.opts) }),
       message: prompt,
       model: useModel,
-      tokenBudget: budgetPp ? Math.max(20_000, tokensFor(useModel, budgetPp) - (job.segUsed || 0)) : 0,
+      // 예산은 작업 전체(이어 쓰기·보완·마무리 포함)에 한 번: 이미 쓴 만큼 뺀다. 보완·마무리는 최소 몫만 보장
+      tokenBudget: budgetPp ? tokensFor(useModel, Math.max(o.minPp || 0.5, budgetPp - (job.ppUsed || 0))) : 0,
       checkpointAt: tools.length && !o.noCheckpoint && (job.segments || 0) < MAX_SEGMENTS ? (member.id === LEADER_ID ? LEADER_CHECKPOINT_AT : CHECKPOINT_AT) : 0,
       notesPath: `${WORK_DIR}/노트_${member.id}.md`,
       effort: o.effort || (member.id === LEADER_ID ? leaderEffort() : undefined),
@@ -751,9 +757,7 @@ async function runJob(job) {
     const saved = { instruction: job.instruction, opts: job.opts };
     const byBudget = Boolean(first.reply.budgetHit);
     job.instruction = `[마무리]\n${byBudget ? '이번 작업에 배정된 사용량을 다 써서' : `작업 단계 한도(${first.reply.maxTurns}단계)에 닿아`} 멈췄다. 이미 만든 파일은 그대로 두고, 지금까지 확인한 것으로 결과를 짧게 마무리해 답하라. 새 조사는 하지 않는다. 확인하지 못한 것은 "확인 못 함", 끝내지 못한 것은 "남은 일"로 적는다.`;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, continueTurns: byBudget ? 2 : CONTINUE_MAX_TURNS, ...(byBudget ? { budgetPp: 1.5 } : {}) };
-    const savedSeg = job.segUsed;
-    if (byBudget) job.segUsed = 0; // 마무리는 따로 정한 몫으로 (앞에서 쓴 양을 빼면 0이 돼 빈 답이 나왔다)
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, continueTurns: byBudget ? 2 : CONTINUE_MAX_TURNS, ...(byBudget ? { minPp: 1.2 } : {}) }; // 예산을 다 썼어도 마무리 몫(1.2%p)은 보장
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
@@ -766,7 +770,6 @@ async function runJob(job) {
     } finally {
       job.instruction = saved.instruction;
       job.opts = saved.opts;
-      job.segUsed = savedSeg;
     }
   };
 
@@ -777,7 +780,7 @@ async function runJob(job) {
     const sess = first.reply.sessionId;
     const saved = { instruction: job.instruction, opts: job.opts };
     job.instruction = note;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, continueTurns: REVISE_MAX_TURNS, dropTools: needWeb ? ['Bash'] : REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, minPp: 0.8, continueTurns: REVISE_MAX_TURNS, dropTools: needWeb ? ['Bash'] : REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
@@ -797,10 +800,10 @@ async function runJob(job) {
   // 단계마다 기록 전체를 다시 읽으므로, 기록을 작게 유지하는 것이 사용량을 가장 크게 줄인다. 원문은 노트의 위치로 다시 꺼내 읽는다.
   const attempt = async (useSession) => {
     let out = await attemptOnce(useSession);
+    job.ppUsed = (job.ppUsed || 0) + ppOf(out.reply.model, out.reply.processedTokens || 0);
     let total = { ...out.reply, usage: { ...out.reply.usage } };
     while (out.reply.checkpoint && (job.segments || 0) < MAX_SEGMENTS && !job.controller.signal.aborted) {
       job.segments = (job.segments || 0) + 1;
-      job.segUsed = (job.segUsed || 0) + (out.reply.processedTokens || 0);
       const notes = `${WORK_DIR}/노트_${member.id}.md`;
       job.activity.push({ at: new Date().toISOString(), text: `작업 기록을 노트로 정리하고 새 대화에서 이어 갑니다 (${job.segments}번째)` });
       emitJob(job);
@@ -818,6 +821,7 @@ async function runJob(job) {
       job.opts = { ...job.opts, noTranscript: true, fresh: true };
       try {
         out = await attemptOnce(false);
+        job.ppUsed = (job.ppUsed || 0) + ppOf(out.reply.model, out.reply.processedTokens || 0);
       } finally {
         job.instruction = saved.instruction;
         job.opts = saved.opts;
@@ -919,7 +923,7 @@ async function runJob(job) {
       '',
       note,
     ].join('\n');
-    job.opts = { ...job.opts, noTranscript: true, fresh: true, continueTurns: REVISE_MAX_TURNS + 2, dropTools: needWeb ? ['Bash'] : REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
+    job.opts = { ...job.opts, noTranscript: true, fresh: true, noCheckpoint: true, minPp: 0.8, continueTurns: REVISE_MAX_TURNS + 2, dropTools: needWeb ? ['Bash'] : REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
     try {
       const second = await attempt(false);
       for (const k of Object.keys(second.reply.usage)) second.reply.usage[k] += first.reply.usage[k] || 0;
@@ -1010,7 +1014,9 @@ async function runJob(job) {
         };
         let { nums, qc, panel, code, refs, checkFiles } = await check();
         let revised = false;
-        if (needsRevision(qc, needsNumberFix(nums) || needsCodeFix(code) || needsRefFix(refs)) && !job.controller.signal.aborted) {
+        const overBudget = chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp());
+        if (overBudget && needsRevision(qc, needsNumberFix(nums) || needsCodeFix(code) || needsRefFix(refs))) job.activity.push({ at: new Date().toISOString(), text: '요청 예산을 다 써서 보완은 건너뜁니다 (검사 결과는 답 끝에 표시)' });
+        if (!overBudget && needsRevision(qc, needsNumberFix(nums) || needsCodeFix(code) || needsRefFix(refs)) && !job.controller.signal.aborted) {
           const lines = ['[품질 검사 결과 — 한 번만 보완한다]'];
           if (!qc.pass) lines.push('검토자가 지적한 빠진 점:', ...qc.issues.map((x) => `- ${x}`));
           if (needsNumberFix(nums)) {
