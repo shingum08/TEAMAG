@@ -1360,6 +1360,14 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
   }
   // 원칙 4: 팀장에게 온 새 요청이면 먼저 모든 팀원이 토픽을 보고 판단만 남긴다 → 팀장이 누가 결과물을 낼지 정한다
   const onlyLeader = targets.length === 1 && targets[0].id === LEADER_ID;
+  // 검토·분석 요청 + 첨부 원본: 서버가 자료를 모으고 분야별 전문가가 한 번에 판단하는 파이프라인 (에이전트 반복 없음)
+  if (room.kind === 'group' && onlyLeader && !threadId && !findMentions(text, roomMembers).length && wantsReviewPipeline(text, msg.attachments)) {
+    runReviewPipeline(room, msg, chain).catch((err) => {
+      console.error(`[검토 파이프라인 오류] ${err?.stack || err}`);
+      postSystem(roomId, `검토 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true });
+    });
+    return { message: msg, jobs: [] };
+  }
   if (room.kind === 'group' && onlyLeader && !threadId && !findMentions(text, roomMembers).length && shouldShareTopic(text, attachments)) {
     chain.maxRuns = (chain.maxRuns || settings.maxAgentRunsPerRequest) + roomMembers.length;
     runTopicScan(roomId, { msg, chain })
@@ -1385,6 +1393,271 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     .map((t) => schedule(chain, t, zb ? { reason: 'user', triggerId: msg.id, instruction: `[너에게 온 일]\n위 대화의 마지막 사용자 메시지(#${msg.id})에 답하라.\n\n${zb}`, opts: { readBudget: LEADER_PLAN_READ_BUDGET } } : { reason: 'user', triggerId: msg.id }))
     .filter(Boolean);
   return { message: msg, jobs: created.map(publicJob) };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 검토·분석 파이프라인 (구조 개편, 2026-12-08)
+// 문제: 분석 일을 "도구를 쓰며 스스로 돌아다니는 에이전트 반복"으로 시키면, 반복할 때마다 기록 전체(시작만 7만 토큰 안팎)를
+//       다시 읽어 비용이 '반복 횟수 × 기록 크기'로 곱해진다. 도구 없이 한 번에 답하는 호출은 6천~1만 토큰이었다.
+// 해결: 자료를 찾아 모으는 일은 서버(AI 0)가 하고, 분야별 전문가는 그 자료 묶음으로 "한 번에" 판단한다.
+//       더 볼 곳이 있으면 전문가가 위치를 적고, 서버가 꺼내 와 한 번 더 준다. 세분화(분야별 전문가)는 그대로.
+// ═══════════════════════════════════════════════════════════════════════════
+const REVIEW_WORDS = /검토|평가|피드백|리뷰|점검|진단|개선|분석|살펴|문제점/;
+export function wantsReviewPipeline(text, attachments) {
+  if (getPrefs().reviewPipeline === false) return false;
+  return REVIEW_WORDS.test(String(text || '')) && (attachments || []).some((a) => a.unzipped);
+}
+
+const SRC_TEXT = /\.(m?js|cjs|jsx|tsx?|vue|svelte|html?|css|json|md|txt|py|java|kt|swift|go|rs|rb|php|cs|sh|ya?ml|toml|xml|sql)$/i;
+// 원본에서 키워드가 나오는 곳을 줄 번호와 함께 발췌한다 (근거 위치를 그대로 인용할 수 있게)
+function grepExcerpts(base, dirRel, keywords, { maxChars = 22000, perKw = 6, around = 6 } = {}) {
+  const root = path.join(base, dirRel);
+  const files = [];
+  const walk = (d, depth) => {
+    if (depth > 8) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const abs = path.join(d, e.name);
+      if (e.isDirectory()) walk(abs, depth + 1);
+      else if (SRC_TEXT.test(e.name)) files.push(abs);
+    }
+  };
+  try { walk(root, 0); } catch { return ''; }
+  const kws = [...new Set(keywords.map((k) => String(k).trim()).filter((k) => k.length >= 2))].slice(0, 12);
+  if (!kws.length) return '';
+  const cache = new Map();
+  const linesOf = (f) => {
+    if (!cache.has(f)) { try { cache.set(f, fs.readFileSync(f, 'utf8').split('\n')); } catch { cache.set(f, []); } }
+    return cache.get(f);
+  };
+  const out = [];
+  let used = 0;
+  const seen = new Set();
+  for (const kw of kws) {
+    const low = kw.toLowerCase();
+    let hits = 0;
+    for (const f of files) {
+      if (hits >= perKw || used >= maxChars) break;
+      const lines = linesOf(f);
+      for (let i = 0; i < lines.length && hits < perKw && used < maxChars; i++) {
+        if (!lines[i].toLowerCase().includes(low)) continue;
+        const rel = path.relative(base, f).replace(/\\/g, '/');
+        const key = `${rel}:${Math.floor(i / (around * 2))}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const from = Math.max(0, i - around);
+        const to = Math.min(lines.length, i + around + 1);
+        const body = lines.slice(from, to).map((l, j) => {
+          let t = l;
+          if (t.length > 300) { const p = Math.max(0, t.toLowerCase().indexOf(low) - 120); t = `…${t.slice(p, p + 280)}…`; }
+          return `${from + j + 1}| ${t}`;
+        }).join('\n');
+        const block = `### ${rel}:${from + 1}-${to} (찾은 말: ${kw})\n\`\`\`\n${body}\n\`\`\``;
+        out.push(block);
+        used += block.length;
+        hits++;
+        i += around;
+      }
+    }
+  }
+  return out.join('\n\n');
+}
+
+// 지정한 줄 범위를 그대로 꺼낸다: "파일:120-160"
+function fetchRanges(base, dirRel, specs, maxChars = 12000) {
+  const out = [];
+  let used = 0;
+  for (const s of specs) {
+    const m = String(s).match(/([\w가-힣./-]+\.[A-Za-z]{1,5})\s*[:#L ]\s*(\d+)(?:\s*[-~–]\s*(\d+))?/);
+    if (!m) continue;
+    const want = m[1].replace(/^\.?\//, '');
+    const cands = [path.join(base, want), path.join(base, dirRel, want)];
+    let abs = cands.find((c) => insideDir(base, c) && fs.existsSync(c));
+    if (!abs) {
+      const tail = want.split('/').pop();
+      const found = [];
+      const walk = (d, depth) => { if (depth > 8 || found.length) return; for (const e of fs.readdirSync(d, { withFileTypes: true })) { const a = path.join(d, e.name); if (e.isDirectory()) walk(a, depth + 1); else if (a.replace(/\\/g, '/').endsWith(want) || e.name === tail) found.push(a); } };
+      try { walk(path.join(base, dirRel), 0); } catch {}
+      abs = found[0];
+    }
+    if (!abs) continue;
+    const lines = fs.readFileSync(abs, 'utf8').split('\n');
+    const a = Math.max(1, Number(m[2]));
+    const b = Math.min(lines.length, Math.max(a, Number(m[3] || a + 30), a) + 0);
+    const body = lines.slice(a - 1, Math.min(b, a + 80)).map((l, j) => `${a + j}| ${l.length > 300 ? `${l.slice(0, 300)}…` : l}`).join('\n');
+    const block = `### ${path.relative(base, abs).replace(/\\/g, '/')}:${a}-${Math.min(b, a + 80)}\n\`\`\`\n${body}\n\`\`\``;
+    if (used + block.length > maxChars) break;
+    out.push(block);
+    used += block.length;
+  }
+  return out.join('\n\n');
+}
+
+const capText = (t, n) => (String(t).length > n ? `${String(t).slice(0, n)}\n…(이후 생략)` : String(t));
+function readRel(base, rel, n) { try { return capText(fs.readFileSync(path.join(base, rel), 'utf8'), n); } catch { return ''; } }
+function reviewPrinciples() {
+  const t = readRel(PATHS.root, path.join('library', 'craft', '검토_원칙.md'), 6000);
+  return t.split('\n## 1.')[1] ? `## 1.${t.split('\n## 1.')[1]}` : t;
+}
+
+async function runReviewPipeline(room, msg, chain) {
+  const people = membersById();
+  const roomMembers = room.memberIds.map((id) => people[id]).filter(Boolean);
+  const leader = roomMembers.find((m) => m.id === LEADER_ID);
+  const base = ensureRoomDir(room);
+  const z = (msg.attachments || []).find((a) => a.unzipped)?.unzipped;
+  const threadId = chain.threadId;
+  const note = (t) => jamThreadNote(room.id, threadId, t);
+  const say = (member, text, files = [], meta = {}, inThread = true) => {
+    const m = db.addMessage({ roomId: room.id, authorKind: 'agent', authorId: member.id, text, files, threadId: inThread ? threadId : null, meta: { pipeline: true, ...(inThread ? { internal: true } : {}), ...meta } });
+    broadcast('message', m);
+    if (inThread && threadId) broadcast('thread', db.threadSummary(room.id, threadId));
+    return m;
+  };
+  const request = String(msg.text || '');
+  const outline = readRel(base, z.outline, 4000).split('\n## 큰 파일')[0];
+  const digests = (z.digests || []).map((d) => ({ rel: d, kind: /화면문구/.test(d) ? '화면문구' : /약관/.test(d) ? '약관' : /요금/.test(d) ? '요금' : '자료' }));
+  const staff = roomMembers.filter((m) => m.id !== LEADER_ID && !m.hidden && m.id !== 'operator');
+  const maxPick = getPrefs().testMode ? TEST_MAX_MEMBERS : 5;
+  note(`검토 방식: 서버가 자료를 모으고, 분야별 전문가가 한 번에 판단합니다 (팀장 계획 → 자료 묶음 → 분야별 검토 → 근거 대조·품질 검사 → 팀장 정리).`);
+
+  // ① 팀장 계획 (도구 없음)
+  const planMsg = [
+    '[검토 계획 — 도구 없이 이 글만 보고 한 번에 답한다]',
+    `사용자 요청: ${request}`,
+    '',
+    `[첨부 — 서버가 풀어 둠: ${z.dir}/${z.mini ? ' (테스트 모드: 파일마다 앞부분만)' : ''}]`,
+    outline,
+    '',
+    `[공용 자료] ${digests.map((d) => d.kind).join(', ') || '없음'}`,
+    '',
+    '[팀원]',
+    ...staff.map((m) => `- ${m.id} | ${callName(m)} | ${m.role}`),
+    '',
+    `[할 일] 이 요청에 꼭 필요한 분야만 골라 팀원 ${Math.min(2, maxPick)}~${maxPick}명에게 나눈다. 분야가 겹치지 않게 한다.`,
+    '각 줄 형식 (이 형식만 쓴다):',
+    '@팀원id | 관점: 볼 것1; 볼 것2; 볼 것3 | 키워드: 원본에서 찾을 말 4~10개 (함수·변수·화면 문구·영어 식별자, 쉼표로) | 자료: 화면문구,약관,요금 중 필요한 것',
+    '마지막 줄: 공통: 모두에게 줄 한두 문장',
+  ].join('\n');
+  const plan = await ask({ systemPrompt: buildSystemPrompt(leader, { stageNote: '' }), message: planMsg, model: leaderChatModel(), effort: 'medium', tools: [], signal: undefined, memberId: leader.id, memberName: leader.name });
+  if (chain.stopped) return;
+  const lines = String(plan.text || '').split('\n').map((l) => l.trim());
+  const common = (lines.find((l) => /^공통\s*[:：]/.test(l)) || '').replace(/^공통\s*[:：]\s*/, '');
+  const picks = [];
+  for (const l of lines) {
+    const m = l.match(/^@([\w-]+)(?:\[[^\]]*\])?\s*\|(.+)$/);
+    if (!m) continue;
+    const who = staff.find((s) => s.id === m[1]) || staff.find((s) => callName(s) === m[1] || s.name === m[1]);
+    if (!who || picks.some((p) => p.m.id === who.id)) continue;
+    const field = (k) => ((m[2].match(new RegExp(`${k}\\s*[:：]\\s*([^|]+)`)) || [])[1] || '').trim();
+    picks.push({ m: who, view: field('관점'), keywords: field('키워드').split(/[,，、]/).map((x) => x.trim()).filter(Boolean), mats: field('자료') });
+    if (picks.length >= maxPick) break;
+  }
+  if (!picks.length) {
+    say(leader, `${String(plan.text || '').trim() || '계획을 세우지 못했습니다.'}`, [], {}, false);
+    return;
+  }
+  say(leader, [`검토를 이렇게 나눕니다.`, ...picks.map((p) => `@${callName(p.m)} — ${p.view}`), common ? `공통: ${common}` : ''].filter(Boolean).join('\n'));
+
+  // ② 자료 묶음 (서버, AI 0) → ③ 분야별 전문가 한 번에
+  const principles = reviewPrinciples();
+  const results = await Promise.all(picks.map(async (p) => {
+    const mats = digests.filter((d) => !p.mats || p.mats.includes(d.kind)).map((d) => `## 공용 자료: ${d.kind} (${d.rel})\n${readRel(base, d.rel, d.kind === '약관' ? 16000 : d.kind === '화면문구' ? 10000 : 7000)}`);
+    const excerpts = grepExcerpts(base, z.dir, p.keywords, { maxChars: 20000 });
+    const pack = [`## 파일 목록\n${capText(outline, 2500)}`, ...mats, excerpts ? `## 원본 발췌 (키워드로 찾음 — 줄 번호는 원본 그대로)\n${excerpts}` : ''].filter(Boolean).join('\n\n');
+    const brief = `사용자 요청: ${request}\n맡은 관점: ${p.view}${common ? `\n공통: ${common}` : ''}`;
+    const sys = buildSystemPrompt(p.m, { stageNote: `[검토 원칙]\n${principles}` });
+    const model = 'sonnet'; // 한 번에 쓰는 일이라 Sonnet으로 충분하다 (반복이 없어 모델보다 자료 묶음의 질이 중요)
+    const write = (extra, draft) => ask({
+      systemPrompt: sys,
+      model,
+      tools: [],
+      memberId: p.m.id,
+      memberName: p.m.name,
+      message: [
+        '[검토 — 도구 없이, 아래 자료만으로 한 번에 쓴다]',
+        brief,
+        '',
+        '[자료 묶음]',
+        pack,
+        ...(extra ? ['', '[추가로 꺼내 온 원본]', extra] : []),
+        ...(draft ? ['', '[네가 쓴 초안]', draft] : []),
+        '',
+        '[쓰는 법]',
+        '- 맨 앞에 "출시 전 꼭 할 일(P0)" 목록. 본문은 항목마다: 근거 위치(자료에 나온 파일:줄·화면·문구만) / 문제 / 개선안 / 우선순위 P0·P1·P2 / 공수 S·M·L.',
+        '- 자료에서 확인한 것만 사실로 쓴다. 자료에 없는 것은 "추정" 또는 "확인 못 함"으로 적는다. 줄 번호를 지어내지 않는다.',
+        '- 끝에 "확인 못 한 것" 목록.',
+        draft
+          ? '- 초안과 추가 원본을 합쳐 보고서를 완성해 처음부터 다시 쓴다. [추가 확인]은 쓰지 않는다.'
+          : '- 판단에 꼭 필요한데 자료에 없는 원본이 있으면 맨 끝에 "[추가 확인]" 아래 최대 5줄로 적는다 (파일:시작줄-끝줄 또는 찾을 키워드). 서버가 꺼내 와 한 번 더 준다. 없으면 쓰지 않는다.',
+      ].join('\n'),
+    });
+    let r1 = await write();
+    let report = String(r1.text || '');
+    const more = report.split(/\[추가 확인\]/)[1];
+    if (more && !chain.stopped) {
+      const asks = more.split('\n').map((x) => x.replace(/^[-*\s]+/, '').trim()).filter(Boolean).slice(0, 5);
+      const ranges = asks.filter((x) => /\.[A-Za-z]{1,5}\s*[:#L ]\s*\d/.test(x));
+      const kws = asks.filter((x) => !ranges.includes(x)).map((x) => x.replace(/[`"']/g, ''));
+      const extra = [fetchRanges(base, z.dir, ranges), grepExcerpts(base, z.dir, kws, { maxChars: 8000, perKw: 3 })].filter(Boolean).join('\n\n');
+      if (extra) {
+        note(`${callName(p.m)}: 더 보겠다는 원본 ${asks.length}곳을 서버가 꺼내 다시 줍니다.`);
+        report = String((await write(extra, report.split(/\[추가 확인\]/)[0])).text || report);
+      } else report = report.split(/\[추가 확인\]/)[0];
+    }
+    // ④ 근거 대조(AI 0) + 품질 검사(가벼운 모델) → 필요하면 한 번 보완 (역시 도구 없이)
+    let refs = verifyRefs(base, report);
+    let qc = await qualityCheck({ member: p.m, brief, content: report, numbers: refLine(refs), field: reviewField(p.m) });
+    let revised = false;
+    if (needsRevision(qc, needsRefFix(refs)) && !chain.stopped) {
+      const fb = ['[품질 검사 결과 — 한 번만 고친다]', ...(qc.issues || []).map((x) => `- ${x}`), ...refFeedback(refs), '지적된 것만 고쳐 보고서 전체를 다시 쓴다. 맨 끝에 "보완한 점:" 1~3줄.'].join('\n');
+      report = String((await write(fb, report)).text || report);
+      revised = true;
+      refs = verifyRefs(base, report);
+      qc = await qualityCheck({ member: p.m, brief, content: report, numbers: refLine(refs), field: reviewField(p.m) });
+    }
+    const rel = `${WORK_DIR}/검토_${p.m.id}.md`;
+    fs.mkdirSync(path.join(base, WORK_DIR), { recursive: true });
+    fs.writeFileSync(path.join(base, rel), `# ${callName(p.m)} 검토 — ${p.view}\n\n${report.trim()}\n`, 'utf8');
+    const quality = { field: 'review', score: qc.score || '', pass: qc.pass, revised, refs: { total: refs.total, ok: refs.ok.length, missing: refs.missing.length } };
+    const foot = [`품질 점검: ${qc.pass ? '통과' : '보완 필요'}${qc.score ? ` (점검표 ${qc.score})` : ''}${revised ? ' · 1회 보완' : ''}`, refLine(refs)].filter(Boolean);
+    say(p.m, `${capText(report.trim(), 2500)}\n\n전문: ${rel}\n\n> ${foot.join('\n> ')}`, [fileInfo(base, rel)].filter(Boolean), { quality });
+    return { p, rel, report };
+  }));
+  if (chain.stopped) return;
+
+  // ⑤ 팀장 정리 (도구 없음) + 서버가 원문을 부록으로
+  const digest = results.map((r) => `## ${callName(r.p.m)} — ${r.p.view}\n${capText(r.report, 5000)}`).join('\n\n');
+  const fin = await ask({
+    systemPrompt: buildSystemPrompt(leader, { stageNote: '' }),
+    model: leaderChatModel(),
+    effort: 'medium',
+    tools: [],
+    memberId: leader.id,
+    memberName: leader.name,
+    message: [
+      '[최종 정리 — 도구 없이 한 번에]',
+      `사용자 요청: ${request}`,
+      '',
+      '[팀원 검토 보고서]',
+      digest,
+      '',
+      '[쓰는 법] 팀원 보고서를 옮겨 쓰지 않는다. 다음만 쓴다:',
+      '1. 한 줄 결론  2. 출시 전 꼭 할 일(P0) 통합 목록 — 항목·담당 분야·공수, 중복은 합친다  3. 다음 단계(P1) 5개 이내',
+      '4. 팀원끼리 겹치거나 엇갈린 판단  5. 사용자가 결정해야 할 것',
+      '팀원 원문은 서버가 문서 끝에 부록으로 붙인다.',
+    ].join('\n'),
+  });
+  const d0 = new Date();
+  const stamp = `${String(d0.getFullYear()).slice(2)}${String(d0.getMonth() + 1).padStart(2, '0')}${String(d0.getDate()).padStart(2, '0')}_${String(d0.getHours()).padStart(2, '0')}${String(d0.getMinutes()).padStart(2, '0')}`;
+  const outRel = `${OUTPUTS_DIR}/분야별_검토_${stamp}.md`;
+  fs.mkdirSync(path.join(base, OUTPUTS_DIR), { recursive: true });
+  fs.writeFileSync(path.join(base, outRel), `# 분야별 검토 — ${request.slice(0, 60)}\n\n${String(fin.text || '').trim()}\n\n## 부록\n${results.map((r) => `- ${r.rel}`).join('\n')}\n`, 'utf8');
+  appendAppendix(base, outRel);
+  say(leader, `${String(fin.text || '').trim()}\n\n통합 문서: ${outRel} (팀원 원문 부록 포함)`, [fileInfo(base, outRel)].filter(Boolean), {}, false);
+  setTimeout(() => {
+    const text = usageReport(chain.id, { fiveStart: chain.fiveStart ?? null, fiveEnd: fiveHourPercent(), budgetPp: null, detail: true });
+    if (text) postSystem(room.id, text, { usageReport: true });
+  }, 1500);
 }
 
 // 프로젝트 진행용: 팀원 한 명에게 정해진 지시를 주고 끝날 때까지 기다린다.
