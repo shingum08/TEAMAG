@@ -1499,6 +1499,17 @@ function reviewPrinciples() {
   return t.split('\n## 1.')[1] ? `## 1.${t.split('\n## 1.')[1]}` : t;
 }
 
+// 파이프라인 단계도 화면에 '작업 중'으로 보이게 한다 (작업 목록·팀원 줄·진행 막대)
+function pipeJob(room, member, chain, text) {
+  const job = { id: randomUUID(), roomId: room.id, memberId: member.id, memberName: member.name, reason: 'pipeline', status: 'running', activity: [{ at: new Date().toISOString(), text }], waitingApproval: false, createdAt: new Date().toISOString(), startedAt: new Date().toISOString(), chain, controller: new AbortController(), opts: {} };
+  jobs.set(job.id, job);
+  emitJob(job);
+  return {
+    act(t) { job.activity.push({ at: new Date().toISOString(), text: t }); emitJob(job); },
+    done(status = 'done') { job.status = chain.stopped ? 'cancelled' : status; job.finishedAt = new Date().toISOString(); emitJob(job); },
+  };
+}
+
 async function runReviewPipeline(room, msg, chain) {
   const people = membersById();
   const roomMembers = room.memberIds.map((id) => people[id]).filter(Boolean);
@@ -1538,7 +1549,9 @@ async function runReviewPipeline(room, msg, chain) {
     '@팀원id | 관점: 볼 것1; 볼 것2; 볼 것3 | 키워드: 원본에서 찾을 말 4~10개 (함수·변수·화면 문구·영어 식별자, 쉼표로) | 자료: 화면문구,약관,요금 중 필요한 것',
     '마지막 줄: 공통: 모두에게 줄 한두 문장',
   ].join('\n');
+  const pj = pipeJob(room, leader, chain, '검토 계획 세우는 중');
   const plan = await ask({ systemPrompt: buildSystemPrompt(leader, { stageNote: '' }), message: planMsg, model: leaderChatModel(), effort: 'medium', tools: [], signal: undefined, memberId: leader.id, memberName: leader.name });
+  pj.done();
   if (chain.stopped) return;
   const lines = String(plan.text || '').split('\n').map((l) => l.trim());
   const common = (lines.find((l) => /^공통\s*[:：]/.test(l)) || '').replace(/^공통\s*[:：]\s*/, '');
@@ -1561,6 +1574,8 @@ async function runReviewPipeline(room, msg, chain) {
   // ② 자료 묶음 (서버, AI 0) → ③ 분야별 전문가 한 번에
   const principles = reviewPrinciples();
   const results = await Promise.all(picks.map(async (p) => {
+    const job = pipeJob(room, p.m, chain, '자료 묶음을 받아 검토하는 중');
+    try {
     const mats = digests.filter((d) => !p.mats || p.mats.includes(d.kind)).map((d) => `## 공용 자료: ${d.kind} (${d.rel})\n${readRel(base, d.rel, d.kind === '약관' ? 16000 : d.kind === '화면문구' ? 10000 : 7000)}`);
     const excerpts = grepExcerpts(base, z.dir, p.keywords, { maxChars: 20000 });
     const pack = [`## 파일 목록\n${capText(outline, 2500)}`, ...mats, excerpts ? `## 원본 발췌 (키워드로 찾음 — 줄 번호는 원본 그대로)\n${excerpts}` : ''].filter(Boolean).join('\n\n');
@@ -1601,14 +1616,17 @@ async function runReviewPipeline(room, msg, chain) {
       const extra = [fetchRanges(base, z.dir, ranges), grepExcerpts(base, z.dir, kws, { maxChars: 8000, perKw: 3 })].filter(Boolean).join('\n\n');
       if (extra) {
         note(`${callName(p.m)}: 더 보겠다는 원본 ${asks.length}곳을 서버가 꺼내 다시 줍니다.`);
+        job.act(`추가 원본 ${asks.length}곳을 받아 보고서 완성 중`);
         report = String((await write(extra, report.split(/\[추가 확인\]/)[0])).text || report);
       } else report = report.split(/\[추가 확인\]/)[0];
     }
     // ④ 근거 대조(AI 0) + 품질 검사(가벼운 모델) → 필요하면 한 번 보완 (역시 도구 없이)
+    job.act('근거 대조·품질 검사 중');
     let refs = verifyRefs(base, report);
     let qc = await qualityCheck({ member: p.m, brief, content: report, numbers: refLine(refs), field: reviewField(p.m) });
     let revised = false;
     if (needsRevision(qc, needsRefFix(refs)) && !chain.stopped) {
+      job.act('품질 검사 결과로 한 번 보완 중');
       const fb = ['[품질 검사 결과 — 한 번만 고친다]', ...(qc.issues || []).map((x) => `- ${x}`), ...refFeedback(refs), '지적된 것만 고쳐 보고서 전체를 다시 쓴다. 맨 끝에 "보완한 점:" 1~3줄.'].join('\n');
       report = String((await write(fb, report)).text || report);
       revised = true;
@@ -1621,11 +1639,17 @@ async function runReviewPipeline(room, msg, chain) {
     const quality = { field: 'review', score: qc.score || '', pass: qc.pass, revised, refs: { total: refs.total, ok: refs.ok.length, missing: refs.missing.length } };
     const foot = [`품질 점검: ${qc.pass ? '통과' : '보완 필요'}${qc.score ? ` (점검표 ${qc.score})` : ''}${revised ? ' · 1회 보완' : ''}`, refLine(refs)].filter(Boolean);
     say(p.m, `${capText(report.trim(), 2500)}\n\n전문: ${rel}\n\n> ${foot.join('\n> ')}`, [fileInfo(base, rel)].filter(Boolean), { quality });
+    job.done();
     return { p, rel, report };
+    } catch (err) {
+      job.done('error');
+      throw err;
+    }
   }));
   if (chain.stopped) return;
 
   // ⑤ 팀장 정리 (도구 없음) + 서버가 원문을 부록으로
+  const fj = pipeJob(room, leader, chain, '팀원 보고서를 모아 최종 정리 중');
   const digest = results.map((r) => `## ${callName(r.p.m)} — ${r.p.view}\n${capText(r.report, 5000)}`).join('\n\n');
   const fin = await ask({
     systemPrompt: buildSystemPrompt(leader, { stageNote: '' }),
@@ -1653,6 +1677,7 @@ async function runReviewPipeline(room, msg, chain) {
   fs.mkdirSync(path.join(base, OUTPUTS_DIR), { recursive: true });
   fs.writeFileSync(path.join(base, outRel), `# 분야별 검토 — ${request.slice(0, 60)}\n\n${String(fin.text || '').trim()}\n\n## 부록\n${results.map((r) => `- ${r.rel}`).join('\n')}\n`, 'utf8');
   appendAppendix(base, outRel);
+  fj.done();
   say(leader, `${String(fin.text || '').trim()}\n\n통합 문서: ${outRel} (팀원 원문 부록 포함)`, [fileInfo(base, outRel)].filter(Boolean), {}, false);
   setTimeout(() => {
     const text = usageReport(chain.id, { fiveStart: chain.fiveStart ?? null, fiveEnd: fiveHourPercent(), budgetPp: null, detail: true });
