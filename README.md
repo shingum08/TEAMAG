@@ -252,3 +252,14 @@ claude
 
 ## 팀
 - `personas/_팀.json`: 기획팀·디자인팀·데이터팀·법률팀·마케팅팀·언어팀. 팀장은 `@데이터팀(보안 엔지니어, QA 테스터)`처럼 팀 안에서 필요한 사람만 부르고, 팀 이름만 쓰면 기본 담당이 맡습니다. 팀으로 부른 사람이 방에 없으면 방에 들어옵니다.
+
+## Claude Code 플러그인
+Claude 구독자는 앱 대신 자기 Claude Code에서 TEAMAG 팀을 쓸 수 있습니다.
+
+```
+/plugin install teamag --marketplace shingum08/TEAMAG
+```
+
+- `/teamag:team 요청` 팀장 모드, `/teamag:review zip이나 폴더` 분야별 검토, `/teamag:taste` 취향 기록
+- `plugin/`은 `node scripts/build-plugin.mjs`로 만듭니다. 팀원·문서를 고친 뒤에는 다시 만들어 함께 커밋합니다.
+- 취향 모음: `library/취향/<분야>/` (공용 레퍼런스) + 각자 PC의 `~/.teamag/취향/` (직접 고른 기록, 우선)
