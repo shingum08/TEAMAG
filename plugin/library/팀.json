@@ -5,7 +5,7 @@
     { "id": "design", "name": "디자인팀", "when": "화면·시안·브랜드를 만들거나 볼 때", "members": ["designer", "designer_graphic", "designer_minimal"], "core": ["designer", "designer_minimal"] },
     { "id": "data", "name": "데이터팀", "when": "코드·데이터를 만들거나 여러 각도로 검토할 때", "members": ["developer", "security", "backend", "frontend", "qa"], "core": ["developer", "qa"] },
     { "id": "legal", "name": "법률팀", "when": "출시 직전, 약관·결제·개인정보·광고 문구를 볼 때", "members": ["legal", "privacy", "commerce"], "core": ["legal"] },
-    { "id": "marketing", "name": "마케팅팀", "when": "출시 직전, 알리고 파는 방법을 정할 때", "members": ["marketing", "content", "market"], "core": ["marketing", "content"] },
+    { "id": "marketing", "name": "마케팅팀", "when": "출시 직전, 알리고 파는 방법을 정할 때 · 릴스·숏폼 영상을 만들 때", "members": ["marketing", "content", "market", "video_editor"], "core": ["marketing", "content"] },
     { "id": "language", "name": "언어팀", "when": "해외 출시·번역·현지화·통역이 필요할 때", "members": ["translator_en", "translator_ja", "translator_zh", "translator_yue", "translator_es"], "core": ["translator_en"] }
   ]
 }

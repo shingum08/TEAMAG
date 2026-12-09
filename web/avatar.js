@@ -86,9 +86,10 @@
  pixel:{n:'픽셀',role:'프론트엔드 엔지니어',bg:['#BAE6FD','#1D4ED8'],skin:'#F1C7A3',hair:'#4338CA',hf:'mohawk',of:'#1E293B',deco:'plain',acc:['round','bolt'],mouth:'grin'},
  jaehyeon:{n:'재현',role:'QA 테스터',bg:['#E9D5FF','#7E22CE'],skin:'#E8B58D',hair:'#3F2A1D',hb:'bob',hf:'bob',of:'#581C87',deco:'plain',acc:['check'],mouth:'smile'},
  boram:{n:'보람',role:'개인정보·보안 규정 전문가',bg:['#C7D2FE','#1E40AF'],skin:'#F3CFB1',hair:'#1F2937',hb:'long',hf:'long',of:'#1E3A8A',deco:'blazer',acc:['sq','lock'],mouth:'flat'},
- hayul:{n:'하율',role:'전자상거래·소비자 전문가',bg:['#FED7AA','#9A3412'],skin:'#E2AE86',hair:'#5B3A29',hf:'slick',of:'#431407',deco:'tie',acc:['cart'],mouth:'smile'}
+ hayul:{n:'하율',role:'전자상거래·소비자 전문가',bg:['#FED7AA','#9A3412'],skin:'#E2AE86',hair:'#5B3A29',hf:'slick',of:'#431407',deco:'tie',acc:['cart'],mouth:'smile'},
+ cut:{n:'컷',role:'영상 편집자',bg:['#FECACA','#DC2626'],skin:'#E8B58D',hair:'#1F1F1F',hf:'side',of:'#111827',deco:'hoodie',acc:['cap','clap'],mouth:'grin'}
 };
-  const CHAR_BY_ID = { leader: 'hangyeol', researcher: 'scout', market: 'datahunter', strategist: 'seojin', bm: 'ledger', marketing: 'blaze', content: 'haru', designer: 'yunseul', developer: 'bear', legal: 'dohyeon', operator: 'ctrl', designer_graphic: 'neon', designer_minimal: 'yeobaek', musician: 'bluenote', translator_en: 'ellie', translator_ja: 'yuki', translator_zh: 'lin', translator_yue: 'kai', translator_es: 'sol', security: 'shield', backend: 'jeonghap', frontend: 'pixel', qa: 'jaehyeon', privacy: 'boram', commerce: 'hayul' };
+  const CHAR_BY_ID = { leader: 'hangyeol', researcher: 'scout', market: 'datahunter', strategist: 'seojin', bm: 'ledger', marketing: 'blaze', content: 'haru', designer: 'yunseul', developer: 'bear', legal: 'dohyeon', operator: 'ctrl', designer_graphic: 'neon', designer_minimal: 'yeobaek', musician: 'bluenote', translator_en: 'ellie', translator_ja: 'yuki', translator_zh: 'lin', translator_yue: 'kai', translator_es: 'sol', security: 'shield', backend: 'jeonghap', frontend: 'pixel', qa: 'jaehyeon', privacy: 'boram', commerce: 'hayul', video_editor: 'cut' };
   let UID = 0;
   function character(k, opts = {}) {
  const c=CH[k],id='tc'+(++UID),sk=c.skin,hr=c.hair||'#222',of=c.of;
@@ -170,6 +171,7 @@
   check:`<rect x="77" y="93" width="14" height="14" rx="3.5" fill="#fff" stroke="#7E22CE" stroke-width="1.4"/><path d="M80.4 100.2 L83.2 103 L88 97.4" stroke="#16A34A" stroke-width="2" fill="none" stroke-linecap="round"/>`,
   lock:`<path d="M80.5 98 V95.8 C80.5 91.6 87.5 91.6 87.5 95.8 V98" stroke="#1E40AF" stroke-width="1.8" fill="none"/><rect x="78" y="97.5" width="12" height="9.5" rx="2.2" fill="#FBBF24"/><circle cx="84" cy="101.6" r="1.4" fill="#1E40AF"/>`,
   cart:`<circle cx="84" cy="100" r="8" fill="#fff"/><path d="M78.6 95.5 H80.6 L82.4 103 H89 L90.2 97.5 H81.4" stroke="#9A3412" stroke-width="1.5" fill="none" stroke-linejoin="round"/><circle cx="83.2" cy="105.4" r="1.2" fill="#9A3412"/><circle cx="88.2" cy="105.4" r="1.2" fill="#9A3412"/>`,
+  clap:`<circle cx="84" cy="99" r="9.5" fill="#fff"/><rect x="77" y="96" width="14" height="10.5" rx="1.6" fill="#111827"/><path d="M76.6 91.6 L90.4 89.4 L91.2 93.6 L77.4 95.8Z" fill="#fff" stroke="#111827" stroke-width="1"/><path d="M79.6 91.2 L81.6 95.2 M83.6 90.6 L85.6 94.6 M87.6 90 L89.6 94" stroke="#111827" stroke-width="1.3"/><path d="M82 99.2 L86.6 101.3 L82 103.4Z" fill="#F87171"/>`,
   halo:`<circle cx="60" cy="56" r="40" fill="none" stroke="#1F1633" stroke-opacity=".35" stroke-width="1.5"/>`
  };
  c.acc.forEach(a=>{s+=A[a]||''});
