@@ -6,11 +6,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS } from './paths.mjs';
+import { planMult, planLabel, planAt } from './plan.mjs';
 
 // ── 사용량 계산 (실측 보정) ──
 // 구독 사용량은 토큰 수가 아니라 토큰 종류에 따라 무게가 다르다 (실측: 새 입력·출력은 무겁고, 다시 읽기(캐시)는 가볍다).
 // 그래서 API 요금표 비율(입력 2 · 출력 10 · 캐시 읽기 0.2 · 캐시 쓰기 2.5, Opus는 2배)로 "무게"를 계산하고,
 // data/usage.jsonl에 쌓인 실제 5시간 사용량 변화와 견줘 배율 K를 맞춘다 (서버 시작 때와 6시간마다 자동 보정).
+// 모든 %p는 'Pro 기준'이다. Max에서 잰 변화는 그때 플랜 배수(Max 5x = 5)를 곱해 Pro 기준으로 바꿔 맞춘다 (plan.mjs).
 const PRICE = { in: 2, out: 10, cr: 0.2, cc: 2.5 };
 const MODEL_MULT = { opus: 2, fable: 2, sonnet: 1, haiku: 1 }; // 실측에서 Haiku도 Sonnet만큼 무거웠다
 const CALIB_FILE = path.join(PATHS.data, 'usage_calib.json');
@@ -50,7 +52,7 @@ export function calibrate() {
     if (prev && prev.resetsAt === w.resetsAt && w.utilization >= prev.u) {
       const e = win.get(w.resetsAt) || { units: 0, du: 0 };
       e.units += acc;
-      e.du += (w.utilization - prev.u) * 100;
+      e.du += (w.utilization - prev.u) * 100 * planMult(r.ts); // Pro 기준으로 환산
       win.set(w.resetsAt, e);
     }
     acc = 0;
@@ -100,8 +102,9 @@ export function usageReport(chainId, { fiveStart = null, fiveEnd = null, budgetP
   const c = chainUsage(chainId);
   if (!c.calls) return '';
   const k = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
-  const real = fiveStart != null && fiveEnd != null && fiveEnd >= fiveStart ? ` · 5시간 사용량 ${fiveStart}% → ${fiveEnd}%` : '';
-  const head = `이번 요청 사용량: 약 ${c.pp.toFixed(1)}%p (추정${calib.windows ? `, 실측 ${calib.windows}구간으로 보정` : ''})${budgetPp ? ` / 예산 ${budgetPp}%p` : ''}${real} · 처리 토큰 ${k(c.tokens)}`;
+  const mult = planMult();
+  const real = fiveStart != null && fiveEnd != null && fiveEnd >= fiveStart ? ` · 실제 5시간 사용량 ${fiveStart}% → ${fiveEnd}% (${planLabel()}${mult > 1 ? `, Pro 환산 +${((fiveEnd - fiveStart) * mult).toFixed(0)}%p` : ''})` : '';
+  const head = `이번 요청 사용량: 약 ${c.pp.toFixed(1)}%p (Pro 기준 추정${mult > 1 ? ` = ${planLabel()} 기준 약 ${(c.pp / mult).toFixed(1)}%p` : ''}${calib.windows ? `, 실측 ${calib.windows}구간으로 보정` : ''})${budgetPp ? ` / 예산 ${budgetPp}%p` : ''}${real} · 처리 토큰 ${k(c.tokens)}`;
   if (!detail) return head;
   const rows = [...c.byMember.values()].filter((m) => m.tokens > 0).sort((a, b) => b.pp - a.pp);
   const big = rows.filter((m) => m.pp >= 0.1);

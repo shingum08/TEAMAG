@@ -544,6 +544,7 @@
       : ai.claudeApiKey ? 'Claude · API 키 (쓴 만큼 결제)' : 'Claude · 이 PC의 Claude 로그인';
     $('usage').innerHTML = `
       <div class="ai-line"><span>AI <b>${esc(aiLabel)}</b>${free ? ' <span class="lock" title="Gemini 무료 모델만 부르고 Claude·유료 모델은 부르지 않습니다">무료 잠금</span>' : ''}</span><button type="button" class="pref-link" data-ai-open>바꾸기</button></div>
+      ${free ? '' : `<label class="pref" title="5시간 사용량 %는 플랜마다 크기가 다릅니다. 바꾼 시각부터 새 플랜 기준으로 환산합니다 (TEAMAG 안의 %p는 Pro 기준).">구독 플랜 <select data-plan>${[['pro', 'Pro'], ['max5', 'Max 5x'], ['max20', 'Max 20x']].map(([v, l]) => `<option value="${v}" ${s.plan?.current === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`}
       ${free ? '' : `${sub.fiveHour !== null ? `<div>현재 세션 <b>${sub.fiveHour}%</b></div>${bar(sub.fiveHour, 80)}` : '<div>구독 사용률: 첫 작업 후 표시</div>'}
       ${sub.weekly !== null ? `<div>이번 주 <b class="${sub.weekly >= top ? 'warn' : ''}">${sub.weekly}%</b></div>${bar(sub.weekly, top)}` : ''}
       `}
@@ -1777,6 +1778,15 @@
     }
   });
   document.addEventListener('change', async (e) => {
+    const planSel = e.target.closest?.('[data-plan]');
+    if (planSel) {
+      try {
+        const r = await post('/api/plan', { plan: planSel.value });
+        if (state.status) state.status.plan = r.plan;
+        toast(`${r.plan.label}로 기록했습니다. 지금부터 사용량 %를 ${r.plan.label} 기준으로 환산합니다.`);
+      } catch (err) { toast(err.message); }
+      return;
+    }
     const auto = e.target.closest?.('[data-autostart]');
     if (auto) {
       try {

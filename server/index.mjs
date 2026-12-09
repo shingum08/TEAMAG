@@ -23,6 +23,7 @@ import { addClient, broadcast } from './events.mjs';
 import { autostartState, setAutostart, buildPackage, packageVersion } from './install.mjs';
 import { geminiInfo, connectGemini } from './gemini.mjs';
 import { calibrate, getCalib } from './usageMeter.mjs';
+import { PLANS, planAt, planHistory, setPlan } from './plan.mjs';
 import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
 
 const settings = loadSettings();
@@ -158,6 +159,7 @@ function statusPayload() {
     autostart: autostartState(),
     ai: { provider: getPrefs().aiProvider || 'claude', gemini: geminiInfo(), claudeApiKey: usingApiKey() },
     usageCalib: getCalib(),
+    plan: { current: planAt(), label: PLANS[planAt()].label, mult: PLANS[planAt()].mult, history: planHistory() },
     version: packageVersion(),
   };
 }
@@ -476,6 +478,15 @@ async function route(req, res) {
       const st = statusPayload();
       broadcast('status', st);
       return sendJson(res, 200, { ai: st.ai });
+    }
+    if (pathname === '/api/plan') {
+      // 구독 플랜이 바뀌었을 때: 이 시각부터 사용량 %를 새 플랜 기준으로 환산한다
+      const body = await readJson(req);
+      setPlan(String(body.plan || ''));
+      try { calibrate(); } catch {}
+      const st = statusPayload();
+      broadcast('status', st);
+      return sendJson(res, 200, { plan: st.plan });
     }
     if (pathname === '/api/autostart') {
       const body = await readJson(req);

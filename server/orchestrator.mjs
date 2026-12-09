@@ -24,6 +24,7 @@ import { loadTeams, teamRoster, findTeamCalls, teamMembers } from './teams.mjs';
 import { SRC_TEXT, grepExcerpts, isTextAt, configPack, fetchRanges, counterNames, unseenNames, statusLine } from './evidence.mjs';
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
 import { meterCtx, chainUsage, usageReport, tokensFor, ppOf, ppOfUsage } from './usageMeter.mjs';
+import { planMult, planLabel } from './plan.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
@@ -1365,15 +1366,16 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     const five = resetAt && resetAt.getTime() < Date.now() ? 0 : fiveHourPercent();
     if (pend && /^(그래도\s*)?진행$|^줄여서\s*진행$/.test(said)) {
       pendingBudget.delete(roomId);
-      if (/줄여서/.test(said) && five != null) budgetOverride = Math.max(2, Math.floor(100 - five - 3));
+      // 예산은 Pro 기준 %p, 남은 사용량은 지금 플랜 기준 % → Pro 기준으로 바꿔 비교한다
+      if (/줄여서/.test(said) && five != null) budgetOverride = Math.max(2, Math.floor((100 - five - 3) * planMult()));
       ({ text, attachments, threadId } = pend);
       msg = pend.msg;
-    } else if (five != null && 100 - five < requestBudgetPp() && !threadId) {
+    } else if (five != null && (100 - five) * planMult() < requestBudgetPp() && !threadId) {
       pendingBudget.set(roomId, { msg, text, attachments, threadId });
       const left = Math.max(0, Math.round(100 - five));
       postSystem(
         roomId,
-        `5시간 사용량이 ${left}%p 남았습니다${resetAt ? ` (초기화 ${hhmm(resetAt.toISOString())})` : ''}. 이 요청의 예산은 ${requestBudgetPp()}%p라 중간에 한도에 걸릴 수 있습니다.\n그래도 하려면 "진행", 남은 만큼(약 ${Math.max(2, left - 3)}%p)으로 줄여서 하려면 "줄여서 진행"이라고 보내 주세요. 초기화 뒤에 하려면 그대로 두셔도 됩니다.`,
+        `5시간 사용량이 ${left}% 남았습니다 (${planLabel()} 기준${resetAt ? `, 초기화 ${hhmm(resetAt.toISOString())}` : ''}). 이 요청의 예산은 약 ${(requestBudgetPp() / planMult()).toFixed(1)}%라 중간에 한도에 걸릴 수 있습니다.\n그래도 하려면 "진행", 남은 만큼으로 줄여서 하려면 "줄여서 진행"이라고 보내 주세요. 초기화 뒤에 하려면 그대로 두셔도 됩니다.`,
         { budgetAsk: true },
       );
       return { message: msg, jobs: [] };
