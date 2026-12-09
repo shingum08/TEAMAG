@@ -97,6 +97,10 @@ const VIDEO_RE = toolCommand('video.mjs', '(check|analyze|subtitle|cut|burn|musi
 const isVideoCommand = (cmd) => VIDEO_RE.test(String(cmd || ''));
 const SHOT_RE = toolCommand('screenshot.mjs');
 const isShotCommand = (cmd) => SHOT_RE.test(String(cmd || ''));
+// v1.2 사진 찾기: node tools/photo.mjs "<검색어>" <저장 폴더> [개수] [cc0|by] (Openverse, 공개 라이선스만)
+export const PHOTO_SCRIPT = path.join(PATHS.root, 'tools', 'photo.mjs');
+const PHOTO_RE = toolCommand('photo.mjs', '"[^"`$\\r\\n;&|><]{1,80}"\\s+[^\\s;&|`$><"]+(\\s+\\d{1,2})?(\\s+(cc0|by))?\\s*');
+export const isPhotoCommand = (cmd) => PHOTO_RE.test(String(cmd || ''));
 
 // 디자이너로 보는 팀원: 화면 캡처 능력이 있거나 디자이너를 바탕으로 만든 팀원
 export const isDesigner = (m) => Boolean(m && (m.capabilities?.includes('shot') || m.base === 'designer'));
@@ -281,9 +285,10 @@ function roomNote(room, member, roomMembers, opts = {}) {
     ...(caps.includes('video') && !freeMode() ? videoNote() : []),
     ...(caps.includes('shot')
       ? [
-          `- 화면 캡처: Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 열어 본다. PC는 1440 3000, 모바일은 390 2400 정도.`,
+          `- 네가 만든 HTML 시안은 서버가 PC·모바일로 찍고 대비·넘침을 재서 돌려준다(직접 캡처하지 않는다). 기존 사이트·레퍼런스 화면을 볼 때만 Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 연다 (명령은 한 줄로, 다른 명령과 잇지 않는다).`,
+          `- 재료함 (${path.join(LIBRARY_DIR, 'design', '재료함.md')}): CSS 밖의 표현 수단 — 사진(Openverse: node "${PHOTO_SCRIPT}" "<영어 검색어>" ${WORK_DIR}/photos 3), 캐릭터(DiceBear CC0), 손그림 선(rough.js), 움직임(GSAP), 3D(three.js), 한글 표현 글꼴, 질감. 컨셉의 주인공 표현 언어를 정하고 그 재료를 실제로 쓴다.`,
           `- 디자인 참고 라이브러리 (${path.join(LIBRARY_DIR, 'design')}): 사용자_취향.md(이 사용자가 직접 고른 시안·효과 — 디자인 일이면 가장 먼저 읽고, 고른 요소는 최종안에서 빼지 않는다), 스타일_DNA.md(방향·팔레트·글꼴 불러오기), 표현_레시피.md(메탈릭·네온·3D 글자, 컨셉 소품, 5~7색 팔레트, 포스터 구성 — 먼저 읽을 것), 트렌드_레퍼런스.md(입체감·계절 팔레트·포맷 규격), 인터랙션_레시피.md(커서 스포트라이트·스크롤 등장 등 코드), AI티_피하기.md(평범한 AI 디자인 피하기·쓸 수 있는 템플릿)`,
-          ...(canvaOn(member) && !opts.jam
+          ...(canvaOn(member) && (!opts.jam || opts.jam === 'make')
             ? [
                 '',
                 '[Canva — 포스터·카드뉴스·배너·썸네일·초대장·상세페이지·PPT 표지처럼 "그래픽 한 장"이 결과물이면 Canva로 만든다]',
@@ -456,7 +461,7 @@ function makeCanUseTool(member, job, base) {
     }
     // 화면 캡처·Canva 능력만 있는 팀원(디자이너)은 캡처 스크립트와 Canva 파일 내려받기만 실행할 수 있다.
     if (toolName === 'Bash' && !member.capabilities.includes('code')) {
-      if (member.capabilities.includes('shot') && isShotCommand(input?.command)) return allow(input);
+      if (member.capabilities.includes('shot') && (isShotCommand(input?.command) || isPhotoCommand(input?.command))) return allow(input);
       if (member.capabilities.includes('video') && isVideoCommand(input?.command)) return allow(input);
       if (canvaOn(member) && isFetchCommand(input?.command)) return allow(input);
       return { behavior: 'deny', message: `명령 실행은 정해진 도구만 할 수 있습니다: 화면 캡처 node "${SHOT_SCRIPT}" <주소 또는 파일> <저장할 PNG> [가로] [세로] / Canva 내려받기 node "${FETCH_SCRIPT}" <Canva 내보내기 주소> <저장 경로> / 영상 node "${VIDEO_SCRIPT}" <명령> ... (영상 능력이 있는 팀원만)` };
@@ -2152,7 +2157,8 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     '[할 일]',
     `0. ${taste} 가 있으면 먼저 읽는다. 사용자가 고른 요소는 빼지 않는다.`,
     '1. 브리프에 나온 기존 화면·첨부·원본이 있으면 필요한 부분만 본다. 기존 디자인 변수(색·글꼴)가 있으면 그 체계를 따른다.',
-    `2. ${finalHtml} 하나로 완성한다. 방향은 하나만, 끝까지 다듬는다 (대안 여러 개를 만들지 않는다). 글꼴은 2종 이하, 색은 바탕·글자·포인트를 정해 일관되게.`,
+    `2. 컨셉의 주인공 표현 언어(일러스트·실사·캐릭터·3D·모션·타이포·콜라주 — ${path.join(LIBRARY_DIR, 'design', '재료함.md')} 0번 표)를 하나 정하고, 그 재료(Canva 이미지 생성·사진 찾기·DiceBear·GSAP·three.js 등)를 실제로 쓴다. 색만 바꾼 화면은 컨셉이 아니다.`,
+    `   ${finalHtml} 하나로 완성한다. 방향은 하나만, 끝까지 다듬는다 (대안 여러 개를 만들지 않는다). 글꼴은 제목 1 + 본문 1, 색은 바탕·글자·포인트를 정해 일관되게.`,
     isUI ? '   제품 UI다: 실제 데이터로 핵심 화면 2~3개(메인 + 상세/목록 + 빈 상태 등). 모바일 390px에서도 넘치지 않게.' : '   웹이면 첫 화면 + 핵심 섹션, PPT·카드뉴스면 전 장면.',
     '   맨 위 주석에 방향 이름·정보 구조(무엇을 어디에 왜)·팔레트(HEX)·글꼴을 적는다.',
     '3. 캡처는 하지 않는다 — 저장하면 서버가 PC·모바일로 찍고 대비·넘침·잘린 글자를 재서 돌려준다. 그걸 보고 한 번 고친다.',

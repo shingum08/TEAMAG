@@ -1,4 +1,4 @@
-# TEAMAG 플러그인 (v1.1.0)
+# TEAMAG 플러그인 (v1.2.0)
 
 Claude Code에서 분야별 AI 전문가 팀을 쓰는 플러그인입니다. 설치·사용법은 https://shingum08.github.io/TEAMAG/ 를 보세요.
 
