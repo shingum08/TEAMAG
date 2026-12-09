@@ -9,7 +9,7 @@ import { loadTeams, teamMembers } from './teams.mjs';
 import { reviewAxesLine } from './craft.mjs';
 import * as db from './db.mjs';
 import { broadcast } from './events.mjs';
-import { getPrefs } from './prefs.mjs';
+import { getPrefs, freeMode } from './prefs.mjs';
 import { loadPersonas } from './personas.mjs';
 import { runTask, findMentions, jamThreadNote, isDesigner } from './orchestrator.mjs';
 import { allowedModels } from './projects.mjs';
@@ -73,7 +73,7 @@ const P_TAKE = `[토픽 공유 — 판단만 한다. 결과물·파일을 만들
 다른 팀원을 부르지 않는다. 인사·칭찬·일반론 금지.`;
 
 export function shouldShareTopic(text, attachments = []) {
-  if (!getPrefs().topicShare) return false;
+  if (!getPrefs().topicShare || freeMode()) return false;
   return String(text || '').trim().length >= 12 || attachments.length > 0;
 }
 
@@ -319,7 +319,7 @@ export async function runCrossComments(roomId, { chain, results }) {
   const room = db.getRoom(roomId);
   const all = people();
   const parts = results.filter((r) => all[r.memberId]);
-  if (!room || parts.length < 2 || !getPrefs().crossComments) return { comments: [], applied: [] };
+  if (!room || parts.length < 2 || !getPrefs().crossComments || freeMode()) return { comments: [], applied: [] };
   const roomMembers = room.memberIds.map((id) => all[id]).filter(Boolean);
   const common = { chain, internal: true, phase: 'comment', noTranscript: true, fresh: true, noSession: true, noDelegate: true };
   const summary = (r) => `${r.name}: ${oneLine(r.text, 500)}${r.files?.length ? ` (파일: ${r.files.map((f) => f.path).join(', ')})` : ''}${reviewAxesLine(all[r.memberId]) ? `\n  └ ${reviewAxesLine(all[r.memberId])}` : ''}`;

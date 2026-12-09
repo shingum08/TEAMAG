@@ -27,12 +27,33 @@ echo [2/5] 필요한 구성요소를 내려받는 중입니다. 몇 분 걸릴 �
 call npm install --no-audit --no-fund
 if errorlevel 1 goto FAIL
 
-rem 3. Claude 연결
+rem 3. AI 연결
 echo.
-echo [3/5] Claude 연결을 확인합니다.
+echo [3/5] 어떤 AI로 쓸지 고릅니다.
+echo    1. 무료 체험판 - Google Gemini 무료 키 (카드 등록 없음, 요금 없음)
+echo    2. Claude - 이 PC에 Claude Code 로그인이 있거나 Claude API 키가 있을 때
+choice /c 12 /m "번호를 누르세요"
+if errorlevel 2 goto CLAUDE
+echo.
+echo  브라우저에서 Google AI Studio 키 페이지를 엽니다.
+echo   - Google 계정으로 로그인한 뒤 [API 키 만들기 / Create API key]를 누르고, 만들어진 키를 복사하세요.
+echo   - 결제(Billing) 설정은 하지 마세요. 결제를 연결하지 않아야 요금이 나가지 않습니다.
+start "" "https://aistudio.google.com/apikey"
+:ASKKEY
+echo.
+set "GKEY="
+set /p GKEY=복사한 키를 붙여 넣고 Enter (붙여넣기: 마우스 오른쪽 클릭) : 
+if "%GKEY%"=="" goto ASKKEY
+node scripts\set-ai.mjs gemini "%GKEY%"
+if not errorlevel 1 goto AIDONE
+echo  키를 다시 확인해 주세요. 나중에 하려면 그냥 창을 닫고, Team AG 설정의 AI 연결에서 넣어도 됩니다.
+goto ASKKEY
+:CLAUDE
+node scripts\set-ai.mjs claude
 node scripts\connection-test.mjs
 echo.
-echo  연결이 안 되면 설치가 끝난 뒤 3_연결테스트.bat 의 안내를 따르세요.
+echo  연결이 안 되면 설치가 끝난 뒤 Team AG 설정의 AI 연결에서 Claude API 키를 넣거나, 무료 체험판으로 바꿀 수 있습니다.
+:AIDONE
 
 rem 4. 바로가기
 echo.

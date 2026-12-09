@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import * as db from './db.mjs';
 import { ask, toolsFor, getLastRateLimit, CANVA_MCP, FIGMA_MCP, dataMcp } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
-import { getPrefs } from './prefs.mjs';
+import { getPrefs, freeMode } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
 import { designSeedNote } from './designSeed.mjs';
 import { runDesignRelay } from './designRelay.mjs';
@@ -69,8 +69,8 @@ const LIBRARY_DIR = path.join(PATHS.root, 'library');
 // Canva 내보내기 파일 내려받기: node tools/fetch.mjs <canva 주소> <저장 경로> (스크립트가 canva.com 주소만 받는다)
 export const FETCH_SCRIPT = path.join(PATHS.root, 'tools', 'fetch.mjs');
 const isFetchCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n$`]*tools[\\/]fetch\.mjs"?\s+"?https:\/\/[^\s"$`\\]+"?\s+"?[^;&|`$><\n]+$/i.test(String(cmd || ''));
-const canvaOn = (member) => member.capabilities.includes('canva') && getPrefs().canva !== false;
-const figmaOn = (member) => member.capabilities.includes('figma') && getPrefs().figma !== false;
+const canvaOn = (member) => member.capabilities.includes('canva') && getPrefs().canva !== false && !freeMode();
+const figmaOn = (member) => member.capabilities.includes('figma') && getPrefs().figma !== false && !freeMode();
 const DATA_CAPS = ['law', 'dart', 'kosis'];
 const dataCapsOf = (member) => DATA_CAPS.filter((c) => member.capabilities.includes(c));
 const mcpFor = (member) => {
@@ -82,7 +82,7 @@ const isShotCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n]*tools[\\/]screenshot
 // 디자이너로 보는 팀원: 화면 캡처 능력이 있거나 디자이너를 바탕으로 만든 팀원
 export const isDesigner = (m) => Boolean(m && (m.capabilities?.includes('shot') || m.base === 'designer'));
 // 디자인 잼 최대 인원 (설정에서 0·1이면 끈다)
-const jamSize = () => Math.max(0, Math.min(3, Number(getPrefs().designJamSize ?? 3)));
+const jamSize = () => (freeMode() ? 0 : Math.max(0, Math.min(3, Number(getPrefs().designJamSize ?? 3))));
 
 // ---------- 사용량 상한 ----------
 export function fiveHourPercent() {
@@ -93,6 +93,7 @@ export function fiveHourPercent() {
   return sub.fiveHour ?? null;
 }
 export function usageBlocked() {
+  if (freeMode()) return null; // 무료 체험판은 Claude 5시간 사용량과 무관
   const limit = getPrefs().pauseAtFiveHour;
   const now = fiveHourPercent();
   return limit > 0 && now !== null && now >= limit ? { now, limit } : null;
@@ -315,10 +316,10 @@ function roomNote(room, member, roomMembers, opts = {}) {
         '- 같은 분야 팀원을 2명 이상 부르면 자동으로 협업한다: 방향·뼈대를 글로 논의 → 가장 좋은 방향 1명이 진행 → 나머지는 보조·평가·피드백·개선. 방향이 열려 있고 품질이 중요할 때만 여럿을 부른다.',
         '- 결과를 낸 팀원이 2명 이상이면 서로의 결과에 @멘션 댓글을 주고받고 반영한 뒤 너에게 돌아온다.',
         '- 마케팅·콘텐츠 결과물에 광고 문구(최고·유일·무료·할인·효능), 가격·혜택 표시, 개인정보 수집, 후기·체험단, 타사 비교가 들어가면 법률 검토자도 함께 부른다 (표시광고법·개인정보보호법·전자상거래법 검토).',
-        ...(getPrefs().canva !== false && roomMembers.some((m) => m.capabilities.includes('canva'))
+        ...(getPrefs().canva !== false && !freeMode() && roomMembers.some((m) => m.capabilities.includes('canva'))
           ? ['- 포스터·카드뉴스·배너·썸네일·초대장·상세페이지처럼 그래픽 한 장이 결과물이면 Canva를 쓸 수 있는 디자이너 1명에게 맡긴다 (Canva 소재로 만들어 품질이 높고 사용량도 적다). 디자인 잼(여러 명)은 웹 화면처럼 HTML로 만드는 일에 쓴다.']
           : []),
-        ...(getPrefs().figma !== false && roomMembers.some((m) => m.capabilities.includes('figma'))
+        ...(getPrefs().figma !== false && !freeMode() && roomMembers.some((m) => m.capabilities.includes('figma'))
           ? ['- 웹·앱 화면을 편집 가능한 원본으로 받고 싶어 하거나 "피그마로" 요청하면 Figma를 쓸 수 있는 디자이너 1명에게 맡긴다 (지시에 "Figma로"를 적는다).']
           : []),
         '- 팀원 의견이 돌아오면 서로 다른 의견을 조율해 사용자에게 보일 최종 보고 하나로 정리한다. 팀원 답을 그대로 나열하지 않는다. 사용자가 정해야 할 것이 있으면 질문 하나로 끝낸다.',
@@ -578,7 +579,7 @@ function afterReturned(chain, delegator, triggerId, waitedFor) {
     schedule(chain, delegator, { reason: 'resume', triggerId, waitedFor, opts });
   };
   // 요청 예산의 80%를 넘겼으면 상호 코멘트는 건너뛰고 팀장 정리로 간다
-  if (results.length < 2 || !getPrefs().crossComments || chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp()) * 0.8) return resume();
+  if (results.length < 2 || !getPrefs().crossComments || freeMode() || chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp()) * 0.8) return resume();
   runCrossComments(chain.roomId, { chain, results })
     .then((r) => resume(r.comments.length ? `팀원들이 서로의 결과에 댓글 ${r.comments.length}개를 남겼고, 파일을 만든 팀원 ${r.applied.length}명이 반영했다(위 대화 참고). 글로만 답한 팀원에게 달린 댓글은 네가 최종 보고에 반영한다. 최종 보고 끝에 반영한 코멘트를 한 줄로 적는다.` : null))
     .catch((err) => {

@@ -482,6 +482,45 @@
     });
     dlg.showModal();
   }
+  // AI 연결: 무료 체험판(Gemini 무료 키) 또는 Claude
+  function openAi() {
+    const ai = state.status?.ai || { provider: 'claude', gemini: {} };
+    const dlg = document.createElement('dialog');
+    dlg.className = 'company-dlg ai-dlg';
+    dlg.innerHTML = `<form method="dialog">
+      <h3>AI 연결</h3>
+      <label class="ai-opt"><input type="radio" name="prov" value="gemini" ${ai.provider === 'gemini' ? 'checked' : ''}>
+        <span><b>무료 체험판 — Google Gemini</b><br><span class="muted">카드 등록 없이 받은 Gemini 키로, 무료 모델만 씁니다(무료 잠금). 팀원은 글과 파일 결과물을 만들고, 파일 고치기·웹 검색·명령 실행은 하지 않습니다. 무료 등급에 넣은 내용은 Google 제품 개선에 쓰일 수 있으니 회사 기밀은 넣지 마세요.</span></span></label>
+      <div class="ai-key"><input type="password" name="gemini" placeholder="${ai.gemini?.connected ? '연결됨 — 바꾸려면 새 키를 붙여 넣기' : 'Gemini API 키 붙여 넣기 (AIza…)'}" autocomplete="off">
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">무료 키 받기</a></div>
+      <label class="ai-opt"><input type="radio" name="prov" value="claude" ${ai.provider !== 'gemini' ? 'checked' : ''}>
+        <span><b>Claude</b><br><span class="muted">가장 좋은 품질. 이 PC의 Claude Code 로그인을 쓰거나, Claude API 키를 넣으면 쓴 만큼 결제됩니다(구독과 별도).</span></span></label>
+      <div class="ai-key"><input type="password" name="anthropic" placeholder="${ai.claudeApiKey ? 'API 키 사용 중 — 바꾸려면 새 키, 지우려면 \'지우기\' 입력' : 'Claude API 키 (선택, sk-ant-…)'}" autocomplete="off">
+        <a href="https://platform.claude.com/" target="_blank" rel="noopener">API 키 받기</a></div>
+      <p class="muted"><a href="https://shingum08.github.io/TEAMAG/guide.html" target="_blank" rel="noopener">처음이라면 설명서 보기</a></p>
+      <div class="row"><button value="cancel">닫기</button><button value="save" class="primary">저장</button></div></form>`;
+    document.body.append(dlg);
+    dlg.addEventListener('close', async () => {
+      if (dlg.returnValue === 'save') {
+        const f = dlg.querySelector('form');
+        const body = { provider: f.prov.value };
+        if (f.gemini.value.trim()) body.geminiKey = f.gemini.value.trim();
+        const ak = f.anthropic.value.trim();
+        if (ak) body.anthropicKey = ak === '지우기' ? '' : ak;
+        try {
+          toast('확인하는 중…');
+          const r = await post('/api/ai', body);
+          if (state.status) state.status.ai = r.ai;
+          renderUsage();
+          toast(r.ai.provider === 'gemini' ? `무료 체험판으로 연결했습니다 (${r.ai.gemini.model}).` : 'Claude로 연결했습니다.');
+        } catch (err) {
+          toast(err.message);
+        }
+      }
+      dlg.remove();
+    });
+    dlg.showModal();
+  }
   function canvaLabel(st, bat) {
     if (!st) return '· 아직 확인 전';
     if (st.status === 'needs-auth') return `· 로그인 필요 (${bat})`;
@@ -495,10 +534,16 @@
     const sub = s.usage.subscription;
     const bar = (v, warnAt) => `<div class="meter"><i class="${v >= warnAt ? 'warn' : ''}" style="width:${Math.min(100, v || 0)}%"></i></div>`;
     const top = Math.max(...(s.alerts?.weeklyPercent || [80]));
+    const ai = s.ai || { provider: 'claude' };
+    const free = ai.provider === 'gemini';
+    const aiLabel = free
+      ? `무료 체험판 · Gemini${ai.gemini?.today ? ` · 오늘 ${ai.gemini.today.calls}회` : ''}`
+      : ai.claudeApiKey ? 'Claude · API 키 (쓴 만큼 결제)' : 'Claude · 이 PC의 Claude 로그인';
     $('usage').innerHTML = `
-      ${s.usingApiKey ? '<div class="warn">연결: <b>API 키</b> (구독 아님)</div>' : ''}
-      ${sub.fiveHour !== null ? `<div>현재 세션 <b>${sub.fiveHour}%</b></div>${bar(sub.fiveHour, 80)}` : '<div>구독 사용률: 첫 작업 후 표시</div>'}
+      <div class="ai-line"><span>AI <b>${esc(aiLabel)}</b>${free ? ' <span class="lock" title="Gemini 무료 모델만 부르고 Claude·유료 모델은 부르지 않습니다">무료 잠금</span>' : ''}</span><button type="button" class="pref-link" data-ai-open>바꾸기</button></div>
+      ${free ? '' : `${sub.fiveHour !== null ? `<div>현재 세션 <b>${sub.fiveHour}%</b></div>${bar(sub.fiveHour, 80)}` : '<div>구독 사용률: 첫 작업 후 표시</div>'}
       ${sub.weekly !== null ? `<div>이번 주 <b class="${sub.weekly >= top ? 'warn' : ''}">${sub.weekly}%</b></div>${bar(sub.weekly, top)}` : ''}
+      `}
       <div>동시 작업 <b>${s.concurrency.running}/${s.concurrency.limit}</b>${s.concurrency.waiting ? ` · 대기 ${s.concurrency.waiting}` : ''} · 오늘 ${s.usage.today.calls}회</div>
       <details class="pref-group" ${state.prefsOpen ? 'open' : ''}><summary>팀 운영 설정 <span class="pref-sum">팀장 ${esc((s.prefs?.leaderModel || 'opus').replace(/^./, (c) => c.toUpperCase()))}·${{ high: '높음', medium: '보통', low: '낮음' }[s.prefs?.leaderEffort || 'high'] || ''}${s.prefs?.topicShare !== false ? ' · 토픽 공유' : ''}</span></summary>
       <label class="pref"><input type="checkbox" data-pref="autoApprove" ${s.prefs?.autoApprove ? 'checked' : ''}> 명령 실행 자동 승인</label>
@@ -2071,6 +2116,7 @@
       return;
     }
     if (t.closest('[data-company]')) return openCompany();
+    if (t.closest('[data-ai-open]')) return openAi();
     if (t.closest('[data-install-app]')) {
       if (!installPrompt) return;
       installPrompt.prompt();

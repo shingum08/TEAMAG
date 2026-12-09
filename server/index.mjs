@@ -10,7 +10,7 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import { PATHS, ensureFolders, loadSettings } from './paths.mjs';
 import { createPersona, updatePersona, removePersona, resetPersona, personaTemplates, loadPersonas, publicMember, readCompany, writeCompany } from './personas.mjs';
-import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey, getMcpStatus, getDataKeys } from './claude.mjs';
+import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey, getMcpStatus, getDataKeys, setAnthropicKey } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { listApprovals, decideApproval, onApprovalsChange } from './approvals.mjs';
 import * as db from './db.mjs';
@@ -21,6 +21,7 @@ import { randomProfile } from './names.mjs';
 import { chooseDesign, cancelDesignChoices } from './designRelay.mjs';
 import { addClient, broadcast } from './events.mjs';
 import { autostartState, setAutostart, buildPackage, packageVersion } from './install.mjs';
+import { geminiInfo, connectGemini } from './gemini.mjs';
 import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
 
 const settings = loadSettings();
@@ -151,6 +152,7 @@ function statusPayload() {
     workspace: PATHS.workspace,
     maxRuns: settings.chat?.maxAgentRunsPerRequest ?? 10,
     autostart: autostartState(),
+    ai: { provider: getPrefs().aiProvider || 'claude', gemini: geminiInfo(), claudeApiKey: usingApiKey() },
     version: packageVersion(),
   };
 }
@@ -444,6 +446,17 @@ async function route(req, res) {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (pathname === '/api/ai') {
+      // AI 연결: 무료 체험판(Gemini 무료 키) 또는 Claude (이 PC 로그인 / Claude API 키)
+      const body = await readJson(req);
+      if (body.geminiKey) await connectGemini(body.geminiKey);
+      if (typeof body.anthropicKey === 'string') setAnthropicKey(body.anthropicKey);
+      if (body.provider === 'gemini' && !geminiInfo().connected) throw Object.assign(new Error('먼저 Gemini 키를 넣어 주세요.'), { status: 400 });
+      if (['claude', 'gemini'].includes(body.provider)) setPrefs({ aiProvider: body.provider });
+      const st = statusPayload();
+      broadcast('status', st);
+      return sendJson(res, 200, { ai: st.ai });
+    }
     if (pathname === '/api/autostart') {
       const body = await readJson(req);
       return sendJson(res, 200, { autostart: await setAutostart(Boolean(body.on)) });

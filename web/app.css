@@ -1125,3 +1125,12 @@ body { background: var(--bg); word-break: keep-all; -webkit-font-smoothing: anti
 
 /* 설치형 앱 (설정 맨 아래) */
 .pref-app { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+/* AI 연결 */
+.ai-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.ai-line .lock { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--accent-soft, #EEE9FF); color: var(--accent, #7456E8); white-space: nowrap; }
+.ai-dlg .ai-opt { display: flex; gap: 10px; align-items: flex-start; margin: 14px 0 6px; line-height: 1.5; }
+.ai-dlg .ai-opt input { margin-top: 4px; }
+.ai-dlg .ai-key { display: flex; gap: 8px; align-items: center; margin-left: 26px; }
+.ai-dlg .ai-key input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+.ai-dlg .ai-key a { white-space: nowrap; font-size: 13px; }

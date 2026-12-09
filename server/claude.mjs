@@ -1,5 +1,7 @@
 // Claude Agent SDK로 팀원 한 명에게 일을 맡기고 결과를 받는다.
 // 로그인: PC에 설치된 Claude Code 로그인(구독)을 그대로 쓴다.
+import { askGemini } from './gemini.mjs';
+import { freeMode } from './prefs.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
@@ -120,6 +122,18 @@ function appendUsage(entry) {
   }
 }
 
+// 설정에서 넣은 Claude API 키 (data/keys.json의 anthropic) — 환경변수가 없을 때만 쓴다
+{
+  const k = String(getDataKeys().anthropic || '').trim();
+  if (k && !process.env.ANTHROPIC_API_KEY) process.env.ANTHROPIC_API_KEY = k;
+}
+export function setAnthropicKey(key) {
+  const keys = getDataKeys();
+  const k = String(key || '').trim();
+  if (k) keys.anthropic = k; else delete keys.anthropic;
+  saveDataKeys(keys);
+  if (k) process.env.ANTHROPIC_API_KEY = k; else delete process.env.ANTHROPIC_API_KEY;
+}
 export function usingApiKey() {
   return Boolean(process.env.ANTHROPIC_API_KEY);
 }
@@ -214,6 +228,8 @@ export async function ask({
   mcpServers, // 외부 도구(MCP) 서버 — 예: CANVA_MCP
   onToolResult, // 도구 결과 원문을 받는 콜백 (비교 테스트에서 인용 검증용)
 }) {
+  // 무료 체험판: Gemini 무료 등급으로만 답한다 (Claude는 부르지 않는다 = 유료 호출 잠금)
+  if (freeMode()) return askGemini({ systemPrompt, message, model, memberId, memberName, cwd, onActivity, onStart, signal, appendUsage });
   await acquire();
   if (signal?.aborted) {
     release();
