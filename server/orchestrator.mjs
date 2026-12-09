@@ -30,6 +30,7 @@ import { planMult, planLabel } from './plan.mjs';
 import { inspectHtml, visualIssues, visualLine } from './visualCheck.mjs';
 import { recordRequest, estimateRequest } from './requestHistory.mjs';
 import { findRepoUrls, ensureRepo, repoPatches } from './repo.mjs';
+import { rememberFrom, memoryNote, MEMORY_FILE } from './roomMemory.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
@@ -46,6 +47,20 @@ const chains = new Map(); // chainId → chain
 const lanes = new Map(); // `${roomId}:${memberId}` → Promise (같은 방의 같은 팀원은 한 번에 하나씩)
 
 const LEADER_ID = 'leader';
+
+// v1.3 방 기억: 사용자 말과 팀장 답의 📌 줄을 서버가 방 기억 파일에 모은다 (AI 사용량 0)
+db.onMessageAdded((msg) => {
+  if (getPrefs().roomMemory === false) return;
+  if (!(msg.authorKind === 'user' || (msg.authorKind === 'agent' && msg.authorId === LEADER_ID))) return;
+  if (!/📌|기억\s*[:：]|기억\s*지우기/.test(msg.text || '')) return;
+  const room = db.getRoom(msg.roomId);
+  if (!room) return;
+  const who = msg.authorKind === 'user' ? '사용자' : (membersById()[LEADER_ID]?.name || '팀장');
+  const r = rememberFrom(ensureRoomDir(room), msg, who);
+  if (msg.authorKind === 'user' && (r.added || r.removed)) {
+    setTimeout(() => postSystem(room.id, `방 기억을 고쳤습니다: ${[r.added ? `${r.added}개 저장` : '', r.removed ? `${r.removed}개 지움` : ''].filter(Boolean).join(', ')} — 모든 팀원이 매번 읽습니다 (${MEMORY_FILE}).`, { memory: true }), 0);
+  }
+});
 export const WORK_DIR = 'work'; // 중간 작업 파일 (스크립트, 미리보기, 섹션 초안) — 채팅 카드에는 안 보인다
 
 // 채팅 안에서 팀원끼리 일을 주고받을 때 쓰는 모델과 상한 (사용량 절약)
@@ -53,6 +68,8 @@ const DELEGATE_MODEL = 'sonnet';
 const DELEGATE_MAX_TURNS = 20;
 const HEAVY_MAX_TURNS = 40; // 디자이너(화면 캡처)·개발처럼 단계가 많은 팀원
 const CONTINUE_MAX_TURNS = 15; // 단계 한도에 닿았을 때 한 번 더 주는 마무리 단계
+// v1.3 팀장은 Claude Code 기본 지침(확인하고 말하기·도구 쓰는 법) 위에 인격을 덧붙여 일한다 — 설정에서 끌 수 있다(전후 비교용)
+const leaderPreset = (member) => member?.id === LEADER_ID && getPrefs().leaderPreset !== false;
 const LEADER_MAX_TURNS = 12; // 팀장의 한 번 호출 안 단계 수
 // 세션 길이 상한: 이어가던 대화가 이보다 길면 새 세션으로 시작한다 (최근 대화 30개는 방 기록으로 다시 전달).
 // 긴 세션은 짧은 요청에도 전체를 다시 읽고, 캐시가 끊기면 전체를 다시 저장해서 사용량이 크게 든다.
@@ -206,18 +223,38 @@ function hhmm(iso) {
 }
 
 // 팀원이 지난번 이후 못 본 방 대화를 프롬프트용 글로 만든다.
+// v1.3 중요도 3단계: 3 = 사용자의 말·📌 기억 줄 / 2 = 팀원 답 / 1 = 서버 안내. 글자 한도를 넘으면 1단계부터 빼고, 2단계는 줄이고, 3단계는 끝까지 남긴다.
+export function transcriptTier(m) {
+  if (m.authorKind === 'user' || /(^|\n)\s*(?:[-*>]\s*)?(?:\*\*)?📌/.test(m.text || '')) return 3;
+  return m.authorKind === 'system' ? 1 : 2;
+}
+export function fitTranscript(items, limit) {
+  // items: 오래된 것부터 {tier, full, short} — 한도 안으로 줄인 줄 목록과 뺀 개수를 돌려준다
+  const keep = items.map((x) => ({ ...x, line: x.full, out: false }));
+  const size = () => keep.reduce((n, x) => n + (x.out ? 0 : x.line.length + 1), 0);
+  const recent = (i) => i >= keep.length - 4; // 최근 4개는 원래대로 둔다
+  const steps = [
+    (x, i) => { if (x.tier === 1 && !recent(i)) x.out = true; },
+    (x, i) => { if (x.tier === 2 && !recent(i)) x.line = x.short; },
+    (x, i) => { if (x.tier === 2 && !recent(i)) x.out = true; },
+    (x, i) => { if (x.tier === 3 && !recent(i)) x.line = x.short; },
+    (x, i) => { if (x.tier < 3 && i < keep.length - 1) x.out = true; }, // 그래도 넘치면 최근 것이라도 1·2단계부터
+    (x, i) => { if (i < keep.length - 1) x.out = true; },
+  ];
+  for (const step of steps) {
+    if (size() <= limit) break;
+    for (let i = 0; i < keep.length && size() > limit; i += 1) if (!keep[i].out) step(keep[i], i);
+  }
+  return { lines: keep.filter((x) => !x.out).map((x) => x.line), dropped: keep.filter((x) => x.out).length };
+}
 function transcriptFor(room, member, lastSeenId, hasSession) {
   const people = membersById();
   const { messages, skipped } = db.messagesAfter(room.id, lastSeenId, settings.contextMessages);
-  const lines = [];
-  let used = 0;
-  // 최신 메시지부터 담고, 글자 수 한도를 넘으면 오래된 것을 뺀다.
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i];
+  const items = [];
+  for (const m of messages) {
     if (hasSession && m.authorKind === 'agent' && m.authorId === member.id) continue; // 내 답은 이미 기억하고 있다
     const who =
       m.authorKind === 'user' ? '사용자' : m.authorKind === 'system' ? '안내' : `${people[m.authorId]?.name || m.authorId}${m.authorId === member.id ? '(나)' : ''}`;
-    let text = m.text.length > 2500 ? `${m.text.slice(0, 2500)}…(이하 생략)` : m.text;
     const extras = [];
     if (m.attachments.length) extras.push(`첨부: ${m.attachments.map((a) => (a.converted ? `${a.path} → 서버가 글로 바꾼 변환본 ${a.converted.path} (원본 대신 이 변환본을 읽는다. 표·그림 위치가 꼭 필요할 때만 원본)` : a.unzipped ? `${a.path} → 서버가 ${a.unzipped.dir}/ 에 풀어 둠${a.unzipped.mini ? '(테스트 모드: 파일마다 앞부분만)' : ''}. 먼저 볼 것: 목차 ${a.unzipped.outline}${(a.unzipped.digests || []).length ? `, 공용 자료 ${a.unzipped.digests.join(', ')}` : ''}` : a.path)).join(', ')}`);
     if (m.files.length) extras.push(`만든 파일: ${m.files.map((f) => f.path).join(', ')}`);
@@ -228,15 +265,14 @@ function transcriptFor(room, member, lastSeenId, hasSession) {
         return `\n[첨부 문서 ${path.basename(a.path)}의 내용]\n${t.length > 30000 ? `${t.slice(0, 30000)}\n…(이후 생략)` : t}`;
       } catch { return ''; }
     }).join('') : '';
-    const line = `[#${m.id} ${who} ${hhmm(m.createdAt)}] ${text}${extras.length ? `\n  (${extras.join(' / ')})` : ''}${inline}`;
-    if (used + line.length > settings.contextChars && lines.length) {
-      lines.unshift(`(이전 메시지 ${i + 1 + skipped}개는 생략)`);
-      return lines.join('\n');
-    }
-    used += line.length;
-    lines.unshift(line);
+    const tier = transcriptTier(m);
+    const make = (n) => `[#${m.id} ${who} ${hhmm(m.createdAt)}] ${m.text.length > n ? `${m.text.slice(0, n)}…(이하 생략)` : m.text}${extras.length ? `\n  (${extras.join(' / ')})` : ''}${inline}`;
+    // 줄일 때: 팀원 답은 앞 500자 + 📌 줄, 사용자 말은 앞 1200자
+    const pins = tier === 2 ? '' : (m.text.match(/^.*📌.*$/gm) || []).join('\n');
+    items.push({ tier, full: make(2500), short: tier === 3 ? make(1200) + (pins && m.text.length > 1200 ? `\n${pins}` : '') : make(500) });
   }
-  if (skipped) lines.unshift(`(이전 메시지 ${skipped}개는 생략)`);
+  const { lines, dropped } = fitTranscript(items, settings.contextChars);
+  if (skipped || dropped) lines.unshift(`(이전 메시지 ${skipped + dropped}개는 생략 — 사용자의 말과 📌 기억이 먼저 남는다)`);
   return lines.join('\n');
 }
 
@@ -408,6 +444,19 @@ function roomNote(room, member, roomMembers, opts = {}) {
       lines.push(have.includes('kosis')
         ? '- 공식 통계는 KOSIS 도구(mcp__kosis__)로 통계표를 찾아 쓴다: 통계표명·작성기관·기준 시점·단위를 적고, 수치 검증 도구가 있으면 핵심 수치를 검증한다.'
         : '- KOSIS 도구가 연결되지 않았다. 통계는 kosis.kr 원문을 확인한 것만 쓴다.');
+  }
+  // v1.3 팀장: 방 기억 쓰는 법과 직접 확인 (방 종류와 상관없이)
+  if (member.id === LEADER_ID) {
+    lines.push(
+      '',
+      '[팀장 — 기억과 확인]',
+      '- 사용자가 확정한 결정·선호·금지사항, 그리고 이 방에서 실패하며 배운 것은 답변에 "📌 "로 시작하는 한 줄로 쓴다(예: "📌 결정: 강조색은 하나만 쓴다"). 서버가 방 기억 파일에 모아 모든 팀원이 매번 읽는다. 한 답변에 3줄 이하, 다시 쓸 가치가 있는 것만. 진행 상황·추측·한 번 쓰고 끝날 내용은 📌로 쓰지 않는다.',
+      '- 보고하기 전에 결과물을 직접 확인한다: 핵심 결과 파일 1~2개를 Read로 열어(긴 파일은 앞부분과 합격 기준에 해당하는 곳만) 합격 기준과 대조한다. 서버가 붙인 화면 캡처(PNG)가 있으면 그 그림을 연다. 열어 보지 않은 것을 "완성"이라고 쓰지 않는다.',
+    );
+  }
+  if (getPrefs().roomMemory !== false) {
+    const mem = memoryNote(ensureRoomDir(room));
+    if (mem) lines.push('', mem);
   }
   return lines.join('\n');
 }
@@ -810,6 +859,7 @@ async function runJob(job) {
     const budgetPp = tools.length ? jobBudgetPp(chain, job, member) : 0;
     const reply = await ask({
       systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers, job.opts) }),
+      preset: leaderPreset(member),
       message: prompt,
       model: useModel,
       // 예산은 작업 전체(이어 쓰기·보완·마무리 포함)에 한 번: 이미 쓴 만큼 뺀다. 보완·마무리는 최소 몫만 보장

@@ -184,13 +184,23 @@ export function deleteRoom(id) {
 }
 
 // ---- 메시지 ----
+// v1.3 메시지가 저장될 때 알림을 받는 함수들 (방 기억 등 — 실패해도 저장은 그대로)
+const addListeners = [];
+export function onMessageAdded(fn) {
+  addListeners.push(fn);
+}
+
 export function addMessage({ roomId, authorKind, authorId = null, text = '', attachments = [], files = [], meta = {}, threadId = null }) {
   const res = db
     .prepare(
       'INSERT INTO messages (room_id, author_kind, author_id, text, attachments, files, meta, created_at, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
     .run(roomId, authorKind, authorId, text, JSON.stringify(attachments), JSON.stringify(files), JSON.stringify(meta), now(), threadId);
-  return getMessage(Number(res.lastInsertRowid));
+  const msg = getMessage(Number(res.lastInsertRowid));
+  for (const fn of addListeners) {
+    try { fn(msg); } catch (err) { console.warn(`[메시지 알림] ${err.message}`); }
+  }
+  return msg;
 }
 
 // ---- 스레드 (요청 하나에 달린 팀 대화) ----

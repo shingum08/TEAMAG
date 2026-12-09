@@ -10,6 +10,8 @@ const DEFAULTS = {
   designJamSize: 3, // 디자인 잼에 함께하는 디자이너 최대 인원 (0·1 = 끄기, 최대 3)
   designMode: 'maker', // v1.1 'maker' = 대표 디자이너 1명(Opus)이 끝까지 만들고 나머지는 캡처를 보고 점검 · 'team' = 예전 방식(아래 designJamMode)
   designJamMode: 'relay', // 'relay' = 하나의 시안을 함께 고쳐 가기, 'bakeoff' = 각자 시안 → 비평 → 통합
+  leaderPreset: true, // v1.3 팀장은 Claude Code 기본 지침 위에 인격을 덧붙여 일한다 (끄면 예전처럼 인격 글만)
+  roomMemory: true, // v1.3 방 기억(📌): 중요한 결정·선호를 방 기억 파일에 모아 모든 팀원이 매번 읽는다
   visualCheck: true, // v1.1 디자이너가 HTML을 내면 서버가 PC·모바일로 열어 캡처·수치 점검(대비·넘침·잘린 글자·작은 단추) → 디자이너가 보고 한 번 고침
   designRelayRounds: 2, // 함께 만들기 라운드 수 1~3 (고칠 것이 없으면 일찍 끝난다)
   designRelayAdvisers: 2, // 라운드마다 코멘트하는 조언자 수 1~2
@@ -71,7 +73,7 @@ export function setPrefs(patch = {}) {
   if (['opus', 'sonnet', 'fable'].includes(patch.leaderModel)) next.leaderModel = patch.leaderModel;
   if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.leaderEffort)) next.leaderEffort = patch.leaderEffort;
   if (['haiku', 'sonnet'].includes(patch.topicModel)) next.topicModel = patch.topicModel;
-  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'memberOpus', 'explorer', 'testMode', 'visualCheck']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
+  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'memberOpus', 'explorer', 'testMode', 'visualCheck', 'leaderPreset', 'roomMemory']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
   ensureFolders();
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
   cache = next;

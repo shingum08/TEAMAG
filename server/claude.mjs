@@ -228,6 +228,7 @@ export async function ask({
   effort, // 'low' | 'medium' | 'high' | 'xhigh' | 'max' (생각 깊이. 높을수록 품질↑ 사용량↑)
   mcpServers, // 외부 도구(MCP) 서버 — 예: CANVA_MCP
   onToolResult, // 도구 결과 원문을 받는 콜백 (비교 테스트에서 인용 검증용)
+  preset = false, // v1.3 true면 Claude Code 기본 지침을 그대로 두고 인격(systemPrompt)을 뒤에 덧붙인다
 }) {
   // 무료 체험판: Gemini 무료 등급으로만 답한다 (Claude는 부르지 않는다 = 유료 호출 잠금)
   if (freeMode()) return askGemini({ systemPrompt, message, model, memberId, memberName, cwd, onActivity, onStart, signal, appendUsage });
@@ -292,7 +293,8 @@ export async function ask({
       prompt: message,
       options: {
         model,
-        systemPrompt,
+        // v1.3 preset: Claude Code 기본 지침(확인하고 말하기·도구 쓰는 법) + 인격. 기본 지침 부분은 모든 호출에서 같아 캐시를 함께 쓴다
+        systemPrompt: preset ? { type: 'preset', preset: 'claude_code', append: systemPrompt, excludeDynamicSections: true } : systemPrompt,
         maxTurns: tools.length ? maxTurns : 2,
         cwd,
         // 도구가 없으면 모든 도구 정의를 빼서 대화만 하게 한다.
@@ -419,6 +421,7 @@ export async function ask({
       costUsd: reply.costUsd,
       durationMs: reply.durationMs,
       toolCalls,
+      ...(preset ? { preset: true } : {}),
       processed: meter.processed,
       turns: meter.turns,
       maxCtx: meter.maxCtx,
