@@ -1,0 +1,60 @@
+name: 문제 신고
+description: 설치가 안 되거나, 오류가 나거나, 결과가 이상할 때
+title: "[문제] "
+labels: ["문제"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        알려 주셔서 고맙습니다. 아래를 채워 주시면 원인을 빨리 찾을 수 있습니다.
+        **API 키나 비밀번호는 절대 붙여 넣지 마세요.** 화면 캡처에 키가 보이면 가려 주세요.
+  - type: dropdown
+    id: how
+    attributes:
+      label: 어떻게 쓰고 있나요?
+      options:
+        - TEAMAG 앱 — 무료 체험판 (Gemini)
+        - TEAMAG 앱 — Claude (이 PC 로그인)
+        - TEAMAG 앱 — Claude API 키
+        - Claude Code 플러그인
+        - 아직 설치 중
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: 어디서 문제가 났나요?
+      options:
+        - 설치 (설치하기.bat / 플러그인 설치 파일)
+        - 처음 켤 때
+        - 팀원에게 일을 시킬 때
+        - 결과물(문서·시안·영상)
+        - 설정 화면
+        - 기타
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 무엇을 했고, 무슨 일이 일어났나요?
+      description: 입력한 요청과, 기대한 것과 실제로 일어난 것을 적어 주세요.
+      placeholder: |
+        예) 전체 팀 방에 "카페 홍보 문구 3개" 라고 보냈는데, 5분째 '작업 중'에서 멈춰 있습니다.
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: 화면에 나온 오류 문구
+      description: 검은 창이나 채팅에 나온 빨간 글씨를 그대로 복사해 주세요. 없으면 비워 두세요.
+      render: text
+  - type: textarea
+    id: shot
+    attributes:
+      label: 화면 캡처
+      description: 캡처 이미지를 여기에 끌어다 놓으세요. (키·개인정보는 가리기)
+  - type: input
+    id: version
+    attributes:
+      label: 버전
+      description: TEAMAG 설정 맨 아래 "설치·내려받기 안내 · v…"에 보이는 번호. 모르면 비워 두세요.

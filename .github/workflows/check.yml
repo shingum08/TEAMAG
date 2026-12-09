@@ -1,0 +1,83 @@
+# TEAMAG 자동 검사: 올릴 때마다·PR마다 GitHub 서버가 돌린다 (AI를 부르지 않는다)
+name: 자동 검사
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 구성요소 설치
+        run: npm ci --no-audit --no-fund
+
+      - name: 문법 검사 (서버·화면·도구·플러그인)
+        run: |
+          set -e
+          for f in server/*.mjs tools/*.mjs scripts/*.mjs plugin-src/*.mjs web/*.js; do
+            node --check "$f"
+          done
+          echo "문법 검사 통과"
+
+      - name: JSON 파일 검사
+        run: |
+          node -e "
+          const fs=require('fs');
+          for (const f of ['personas/_팀.json','package.json','.claude-plugin/marketplace.json','plugin/.claude-plugin/plugin.json','plugin/.mcp.json','web/manifest.webmanifest']) {
+            JSON.parse(fs.readFileSync(f,'utf8')); console.log('ok', f);
+          }"
+
+      - name: 팀 구성과 팀원 파일이 맞는지
+        run: |
+          node -e "
+          const fs=require('fs');
+          const ids=new Set(fs.readdirSync('personas').filter(f=>f.endsWith('.md')&&!f.startsWith('_')).map(f=>(fs.readFileSync('personas/'+f,'utf8').match(/^id:\s*(\S+)/m)||[])[1]));
+          const teams=JSON.parse(fs.readFileSync('personas/_팀.json','utf8')).teams;
+          const missing=teams.flatMap(t=>t.members.filter(m=>!ids.has(m)).map(m=>t.name+': '+m));
+          if (missing.length) { console.error('팀에 있는데 팀원 파일이 없음:', missing); process.exit(1); }
+          console.log('팀', teams.length, '개, 팀원 파일', ids.size, '개 확인');"
+
+      - name: 플러그인을 다시 만들었는지 (팀원·문서를 고친 뒤 build-plugin을 안 돌리면 실패)
+        run: |
+          node scripts/build-plugin.mjs
+          if ! git diff --quiet -- plugin .claude-plugin; then
+            git --no-pager diff --stat -- plugin .claude-plugin
+            echo "::error::plugin/ 이 최신이 아닙니다. node scripts/build-plugin.mjs 를 실행하고 결과를 함께 올려 주세요."
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain -- plugin .claude-plugin)" ]; then
+            git status --porcelain -- plugin .claude-plugin
+            echo "::error::plugin/ 에 새로 생긴 파일이 커밋되지 않았습니다."
+            exit 1
+          fi
+
+      - name: 공개 페이지 캐릭터 파일이 앱과 같은지
+        run: |
+          cmp web/avatar.js docs/avatar.js || { echo "::error::docs/avatar.js 를 web/avatar.js 와 같게 복사해 주세요."; exit 1; }
+
+      - name: 서버 시험 실행
+        env:
+          TEAM_AG_PORT: "3999"
+        run: |
+          node server/index.mjs --background > server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3999/api/status > status.json; then break; fi
+            sleep 1
+          done
+          node -e "const s=require('./status.json'); if(!s.version) process.exit(1); console.log('서버 응답 정상, 버전', s.version)" || { cat server.log; exit 1; }
+          curl -sf http://localhost:3999/ > /dev/null
+          curl -sf http://localhost:3999/download > /dev/null
+          echo "화면·내려받기 페이지 응답 정상"

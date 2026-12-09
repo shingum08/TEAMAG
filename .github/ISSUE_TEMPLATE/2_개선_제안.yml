@@ -1,0 +1,27 @@
+name: 개선 제안
+description: 이런 팀원·기능이 있으면 좋겠다, 이건 이렇게 바뀌면 좋겠다
+title: "[제안] "
+labels: ["제안"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 무엇이 있으면 좋을까요?
+      placeholder: 예) 블로그 글을 네이버 블로그 형식으로 바로 쓰는 팀원이 있으면 좋겠어요.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 왜 필요한가요? 지금은 어떻게 하고 있나요?
+  - type: dropdown
+    id: area
+    attributes:
+      label: 어느 쪽에 가까운가요?
+      options:
+        - 새 팀원·팀
+        - 결과물 품질
+        - 사용량·속도
+        - 화면·사용법
+        - 설치·설명서
+        - 기타

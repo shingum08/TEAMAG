@@ -23,7 +23,7 @@ import { ensureUnzipped, CONFIG_NAME, isTextFile } from './unzip.mjs';
 import { loadTeams, teamRoster, findTeamCalls, teamMembers } from './teams.mjs';
 import { SRC_TEXT, grepExcerpts, isTextAt, configPack, fetchRanges, counterNames, unseenNames, statusLine } from './evidence.mjs';
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
-import { meterCtx, chainUsage, usageReport, tokensFor, ppOf } from './usageMeter.mjs';
+import { meterCtx, chainUsage, usageReport, tokensFor, ppOf, ppOfUsage } from './usageMeter.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
@@ -868,7 +868,7 @@ async function runJob(job) {
   // 단계마다 기록 전체를 다시 읽으므로, 기록을 작게 유지하는 것이 사용량을 가장 크게 줄인다. 원문은 노트의 위치로 다시 꺼내 읽는다.
   const attempt = async (useSession) => {
     let out = await attemptOnce(useSession);
-    job.ppUsed = (job.ppUsed || 0) + ppOf(out.reply.model, out.reply.processedTokens || 0);
+    job.ppUsed = (job.ppUsed || 0) + (out.reply.usage ? ppOfUsage(out.reply.model, out.reply.usage) : ppOf(out.reply.model, out.reply.processedTokens || 0));
     let total = { ...out.reply, usage: { ...out.reply.usage } };
     while (out.reply.checkpoint && (job.segments || 0) < MAX_SEGMENTS && !job.controller.signal.aborted) {
       job.segments = (job.segments || 0) + 1;
@@ -889,7 +889,7 @@ async function runJob(job) {
       job.opts = { ...job.opts, noTranscript: true, fresh: true };
       try {
         out = await attemptOnce(false);
-        job.ppUsed = (job.ppUsed || 0) + ppOf(out.reply.model, out.reply.processedTokens || 0);
+        job.ppUsed = (job.ppUsed || 0) + (out.reply.usage ? ppOfUsage(out.reply.model, out.reply.usage) : ppOf(out.reply.model, out.reply.processedTokens || 0));
       } finally {
         job.instruction = saved.instruction;
         job.opts = saved.opts;

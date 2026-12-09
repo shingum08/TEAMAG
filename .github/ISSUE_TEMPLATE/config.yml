@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 설명서 (설치·처음 써 보기·막혔을 때)
+    url: https://shingum08.github.io/TEAMAG/guide.html
+    about: 대부분의 설치 문제는 설명서의 "막혔을 때"에 답이 있습니다.

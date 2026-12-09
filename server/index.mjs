@@ -22,6 +22,7 @@ import { chooseDesign, cancelDesignChoices } from './designRelay.mjs';
 import { addClient, broadcast } from './events.mjs';
 import { autostartState, setAutostart, buildPackage, packageVersion } from './install.mjs';
 import { geminiInfo, connectGemini } from './gemini.mjs';
+import { calibrate, getCalib } from './usageMeter.mjs';
 import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
 
 const settings = loadSettings();
@@ -156,6 +157,7 @@ function statusPayload() {
     maxRuns: settings.chat?.maxAgentRunsPerRequest ?? 10,
     autostart: autostartState(),
     ai: { provider: getPrefs().aiProvider || 'claude', gemini: geminiInfo(), claudeApiKey: usingApiKey() },
+    usageCalib: getCalib(),
     version: packageVersion(),
   };
 }
@@ -540,6 +542,9 @@ const server = http.createServer(async (req, res) => {
 
 // 사용량 정보는 30초마다 보낸다. (작업이 끝나면 화면이 따로 다시 가져간다)
 setInterval(() => broadcast('status', statusPayload()), 30000);
+// 사용량 추정 보정: 쌓인 실제 5시간 사용량 기록으로 배율을 다시 맞춘다 (AI 사용 0)
+try { const c = calibrate(); if (c.windows) console.log(`  사용량 보정: 실측 ${c.windows}구간, 배율 ${c.k}`); } catch {}
+setInterval(() => { try { calibrate(); } catch {} }, 6 * 3600 * 1000);
 
 server.on('error', async (err) => {
   if (err.code === 'EADDRINUSE') {
