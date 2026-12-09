@@ -66,9 +66,17 @@ const leaderEffort = () => getPrefs().leaderEffort || 'high';
 // 디자이너가 쓰는 도구와 참고 자료
 export const SHOT_SCRIPT = path.join(PATHS.root, 'tools', 'screenshot.mjs');
 const LIBRARY_DIR = path.join(PATHS.root, 'library');
+// 정해진 도구 스크립트 하나만 실행하는 명령인지 확인한다.
+// 스크립트 경로는 따옴표로 감싼 경로이거나 띄어쓰기·옵션(-)이 없는 경로여야 하고(node --require 같은 옵션을 막는다),
+// 경로와 인자 어디에도 명령을 잇는 기호(; & | ` $ > <)와 줄바꿈이 없어야 한다.
+const toolCommand = (script, argPattern = '[^;&|`$><\\r\\n]+') => {
+  const p = script.replace('.', '\\.');
+  return new RegExp(`^\\s*node(\\.exe)?\\s+(?:"[^"\\r\\n;&|\`$><]*tools[\\\\/]${p}"|[^\\s"\\-;&|\`$><][^\\s";&|\`$><]*tools[\\\\/]${p}|tools[\\\\/]${p})\\s+${argPattern}$`, 'i');
+};
 // Canva 내보내기 파일 내려받기: node tools/fetch.mjs <canva 주소> <저장 경로> (스크립트가 canva.com 주소만 받는다)
 export const FETCH_SCRIPT = path.join(PATHS.root, 'tools', 'fetch.mjs');
-const isFetchCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n$`]*tools[\\/]fetch\.mjs"?\s+"?https:\/\/[^\s"$`\\]+"?\s+"?[^;&|`$><\n]+$/i.test(String(cmd || ''));
+const FETCH_RE = toolCommand('fetch.mjs', '"?https:\\/\\/[^\\s"$`\\\\;&|><]+"?\\s+[^;&|`$><\\r\\n]+');
+const isFetchCommand = (cmd) => FETCH_RE.test(String(cmd || ''));
 const canvaOn = (member) => member.capabilities.includes('canva') && getPrefs().canva !== false && !freeMode();
 const figmaOn = (member) => member.capabilities.includes('figma') && getPrefs().figma !== false && !freeMode();
 const DATA_CAPS = ['law', 'dart', 'kosis'];
@@ -77,7 +85,12 @@ const mcpFor = (member) => {
   const out = { ...(canvaOn(member) ? CANVA_MCP : {}), ...(figmaOn(member) ? FIGMA_MCP : {}), ...dataMcp(dataCapsOf(member)) };
   return Object.keys(out).length ? out : null;
 };
-const isShotCommand = (cmd) => /^\s*node(\.exe)?\s+"?[^"\n]*tools[\\/]screenshot\.mjs"?\s+[^;&|`$><]+$/i.test(String(cmd || ''));
+// 영상 도구: node tools/video.mjs <명령> ... (분석·무음 컷·자막·배경음·세로 변환·릴스)
+export const VIDEO_SCRIPT = path.join(PATHS.root, 'tools', 'video.mjs');
+const VIDEO_RE = toolCommand('video.mjs', '(check|analyze|subtitle|cut|burn|music|vertical|reels)\\b[^;&|`$><\\r\\n]*');
+const isVideoCommand = (cmd) => VIDEO_RE.test(String(cmd || ''));
+const SHOT_RE = toolCommand('screenshot.mjs');
+const isShotCommand = (cmd) => SHOT_RE.test(String(cmd || ''));
 
 // 디자이너로 보는 팀원: 화면 캡처 능력이 있거나 디자이너를 바탕으로 만든 팀원
 export const isDesigner = (m) => Boolean(m && (m.capabilities?.includes('shot') || m.base === 'designer'));
@@ -210,6 +223,22 @@ function transcriptFor(room, member, lastSeenId, hasSession) {
   return lines.join('\n');
 }
 
+// 영상 능력이 있는 팀원에게 주는 안내 (도구 사용법과 순서)
+function videoNote() {
+  const v = `node "${VIDEO_SCRIPT}"`;
+  return [
+    '',
+    '[영상 — 영상을 보고 분석하거나, 촬영본을 릴스로 편집한다. 영상 원칙: ' + path.join(LIBRARY_DIR, 'craft', '영상_원칙.md') + ']',
+    `- 영상 보기(분석): ${v} analyze <영상> ${WORK_DIR}/video/<이름> → 그 폴더의 분석.md와 장면모음_n.jpg를 Read로 연다. 화면 속 자막·글자는 장면 모음 그림에서 직접 읽는다. 영상 파일 자체를 Read로 열지 않는다.`,
+    `- 릴스 한 번에: ${v} reels <촬영본> ${OUTPUTS_DIR}/최종_이름.mp4 [배경음 파일] → 세로 1080x1920, 무음 컷, 자막(안전구역), 배경음까지. 같은 이름의 .srt 자막 파일도 생긴다.`,
+    `- 단계별: subtitle <영상> <자막.srt> · cut <영상> <저장.mp4> [최소무음초] · burn <영상> <자막.srt> <저장.mp4> [안전구역|아래|가운데] · music <영상> <배경음> <저장.mp4> [볼륨] · vertical <영상> <저장.mp4>`,
+    '- 자막은 음성 받아쓰기라 고유명사·외래어가 틀릴 수 있다. reels나 subtitle 뒤에는 .srt를 Read로 읽고, 틀린 글자를 Edit로 고친 뒤 burn으로 다시 입힌다 (자막 없는 영상은 work에 남겨 둔다).',
+    '- 결과를 확인할 때는 완성 영상으로 analyze를 한 번 더 돌려 장면 모음으로 자막 위치·잘림을 본다.',
+    '- 배경음은 사용자가 준 파일만 쓴다. 저작권을 알 수 없는 음악을 찾아 넣지 않는다. 다른 사람의 얼굴·목소리를 합성하지 않는다.',
+    `- "FFmpeg가 없습니다" 또는 "faster-whisper가 없습니다"가 나오면 더 시도하지 말고, 답변 끝에 "영상 도구 설치가 필요합니다 (15_영상도구_설치.bat)"라고 적는다.`,
+  ];
+}
+
 function roomNote(room, member, roomMembers, opts = {}) {
   const caps = member.capabilities;
   const can = ['첨부 파일과 방 폴더의 파일 읽기'];
@@ -217,6 +246,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
   if (caps.includes('files')) can.push('방 폴더에 파일 만들기·수정');
   if (caps.includes('code')) can.push(getPrefs().autoApprove ? '명령 실행' : '명령 실행(사용자 승인 후)');
   if (caps.includes('shot') && !caps.includes('code')) can.push('화면 캡처');
+  if (caps.includes('video') && !freeMode()) can.push('영상 분석·편집');
   const others = roomMembers.filter((m) => m.id !== member.id).map(callName);
   const lines = [
     '[지금 있는 곳]',
@@ -234,6 +264,8 @@ function roomNote(room, member, roomMembers, opts = {}) {
       : '- 파일을 만들 수는 없다. 결과는 답변으로 준다.',
     '- 사용자에게 주는 결과물은 사람이 바로 읽을 수 있는 문서(Markdown·HTML)로 준다. 코드만 던지지 않는다 (개발 작업 자체가 목적일 때만 코드).',
     `- 쓸 수 있는 도구: ${can.join(', ')}.`,
+    // 무료 체험판(Gemini)은 도구가 없어 영상 안내를 붙이지 않는다
+    ...(caps.includes('video') && !freeMode() ? videoNote() : []),
     ...(caps.includes('shot')
       ? [
           `- 화면 캡처: Bash로 node "${SHOT_SCRIPT}" <주소 또는 HTML 파일> ${WORK_DIR}/shots/이름.png [가로] [세로] 를 실행한 뒤 Read로 PNG를 열어 본다. PC는 1440 3000, 모바일은 390 2400 정도.`,
@@ -411,8 +443,9 @@ function makeCanUseTool(member, job, base) {
     // 화면 캡처·Canva 능력만 있는 팀원(디자이너)은 캡처 스크립트와 Canva 파일 내려받기만 실행할 수 있다.
     if (toolName === 'Bash' && !member.capabilities.includes('code')) {
       if (member.capabilities.includes('shot') && isShotCommand(input?.command)) return allow(input);
+      if (member.capabilities.includes('video') && isVideoCommand(input?.command)) return allow(input);
       if (canvaOn(member) && isFetchCommand(input?.command)) return allow(input);
-      return { behavior: 'deny', message: `명령 실행은 화면 캡처와 Canva 파일 내려받기만 할 수 있습니다: node "${SHOT_SCRIPT}" <주소 또는 파일> <저장할 PNG> [가로] [세로] / node "${FETCH_SCRIPT}" <Canva 내보내기 주소> <저장 경로>` };
+      return { behavior: 'deny', message: `명령 실행은 정해진 도구만 할 수 있습니다: 화면 캡처 node "${SHOT_SCRIPT}" <주소 또는 파일> <저장할 PNG> [가로] [세로] / Canva 내려받기 node "${FETCH_SCRIPT}" <Canva 내보내기 주소> <저장 경로> / 영상 node "${VIDEO_SCRIPT}" <명령> ... (영상 능력이 있는 팀원만)` };
     }
     if (['Write', 'Edit', 'MultiEdit'].includes(toolName) && member.capabilities.includes('files') && target && insideDir(base, target)) {
       return allow(input);
@@ -754,7 +787,7 @@ async function runJob(job) {
         // 팀장(Opus·높음)은 판단과 정리가 일이라 단계를 짧게 묶는다 — 파일을 오래 뒤지면 사용량이 크게 는다
         (member.id === LEADER_ID ? LEADER_MAX_TURNS
           // 검토·평가는 읽고 판단하는 일이라 단계를 줄인다 (단계마다 쌓인 대화를 다시 읽는다)
-          : member.capabilities.includes('shot') || member.capabilities.includes('code') ? (delegated && isReviewTask(taskText(job, member)) ? REVIEW_MAX_TURNS : HEAVY_MAX_TURNS)
+          : member.capabilities.includes('shot') || member.capabilities.includes('video') || member.capabilities.includes('code') ? (delegated && isReviewTask(taskText(job, member)) ? REVIEW_MAX_TURNS : HEAVY_MAX_TURNS)
           : delegated ? DELEGATE_MAX_TURNS : undefined),
       canUseTool: makeCanUseTool(member, job, base),
       ...(mcpFor(member) && !o.noTools && !o.tools ? { mcpServers: mcpFor(member) } : {}),

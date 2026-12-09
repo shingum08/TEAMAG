@@ -8,7 +8,7 @@ import { ask } from './claude.mjs';
 const LIB = path.join(PATHS.root || path.resolve(PATHS.personas, '..'), 'library', 'craft');
 
 // 역할(id 또는 base) → 분야
-const ROLE_FIELD = { researcher: 'research', market: 'research', strategist: 'plan', marketing: 'marketing', content: 'content', bm: 'bm', developer: 'dev' };
+const ROLE_FIELD = { researcher: 'research', market: 'research', strategist: 'plan', marketing: 'marketing', content: 'content', bm: 'bm', developer: 'dev', video_editor: 'video' };
 export const FIELDS = {
   research: { label: '리서치·시장조사', doc: '리서치_원칙.md', numbers: true },
   plan: { label: '기획·전략', doc: '기획_원칙.md', numbers: false },
@@ -16,6 +16,7 @@ export const FIELDS = {
   content: { label: '콘텐츠', doc: '콘텐츠_원칙.md', numbers: false, panel: true },
   bm: { label: '상품·BM', doc: 'BM_원칙.md', numbers: true },
   dev: { label: '개발', doc: '개발_원칙.md', numbers: false, code: true },
+  video: { label: '영상', doc: '영상_원칙.md', numbers: false },
 };
 
 export function fieldOf(member) {

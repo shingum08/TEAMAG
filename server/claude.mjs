@@ -18,6 +18,7 @@ const CAPABILITY_TOOLS = {
   shot: ['Bash'], // 화면 캡처 스크립트만 (orchestrator가 다른 명령은 막는다)
   canva: ['Bash'], // Canva 도구는 MCP로 붙고, Bash는 Canva 내보내기 파일 내려받기 스크립트만
   figma: [], // Figma 도구는 MCP로 붙는다
+  video: ['Bash'], // 영상 도구 스크립트(tools/video.mjs)만 (orchestrator가 다른 명령은 막는다)
 };
 
 // ---- 외부 디자인 도구 (MCP) ----

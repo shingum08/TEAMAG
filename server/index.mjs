@@ -89,6 +89,9 @@ function joinNewBuiltinMembers() {
 const port = Number(process.env.TEAM_AG_PORT || settings.port || 3939);
 const appUrl = `http://localhost:${port}`;
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+// 영상·소리 파일은 촬영본이 커서 따로 200MB까지 받는다 (영상 편집자가 쓴다)
+const MAX_MEDIA_UPLOAD_BYTES = 200 * 1024 * 1024;
+const isMediaName = (name) => /\.(mp4|mov|m4v|webm|mkv|mp3|m4a|wav|aac)$/i.test(String(name || ''));
 
 onApprovalsChange((approvals) => broadcast('approvals', approvals));
 
@@ -246,7 +249,22 @@ function serveRoomFile(res, roomId, relPath, download) {
   if (download || type === 'application/octet-stream') {
     headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(full))}`;
   }
-  res.writeHead(200, headers);
+  // 영상·소리는 구간 요청(Range)을 받아야 재생 중 앞뒤로 넘길 수 있다
+  const size = fs.statSync(full).size;
+  const range = /^(video|audio)\//.test(type) ? String(res.req?.headers?.range || '').match(/^bytes=(\d*)-(\d*)$/) : null;
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : Math.max(size - Number(range[2]), 0);
+    let end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (start > end || start >= size) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, { ...headers, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+    fs.createReadStream(full, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { ...headers, ...(/^(video|audio)\//.test(type) ? { 'Accept-Ranges': 'bytes', 'Content-Length': size } : {}) });
   fs.createReadStream(full).pipe(res);
 }
 
@@ -362,7 +380,7 @@ async function route(req, res) {
       }
       if (action === 'upload') {
         const name = decodeURIComponent(String(req.headers['x-filename'] || 'file'));
-        const buf = await readRaw(req, MAX_UPLOAD_BYTES);
+        const buf = await readRaw(req, isMediaName(name) ? MAX_MEDIA_UPLOAD_BYTES : MAX_UPLOAD_BYTES);
         if (!buf.length) throw httpError(400, '빈 파일입니다.');
         return sendJson(res, 200, saveUpload(ensureRoomDir(room), name, buf));
       }

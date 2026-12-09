@@ -35,7 +35,7 @@
   const PHASE_LABEL = { meeting: '회의', work: '섹션 작성', feedback: '상호 피드백', compile: '정리' };
   const TASK_STATUS = { todo: '할 일', doing: '진행 중', done: '완료' };
   const STAGES = [['meeting', '팀 회의'], ['work', '섹션 작성'], ['feedback', '상호 피드백'], ['compile', '보고서 정리']];
-  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처', canva: 'Canva', figma: 'Figma', law: '법령·판례', dart: 'DART 공시', kosis: 'KOSIS 통계' };
+  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처', video: '영상 편집', canva: 'Canva', figma: 'Figma', law: '법령·판례', dart: 'DART 공시', kosis: 'KOSIS 통계' };
 
   // ---------- 공통 도우미 ----------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -53,6 +53,9 @@
     `/files/${encodeURIComponent(roomId)}/${p.split('/').map(encodeURIComponent).join('/')}${download ? '?download=1' : ''}`;
   const baseName = (p) => String(p).split('/').pop();
   const isImage = (p) => /\.(png|jpe?g|gif|webp|svg)$/i.test(p);
+  const isVideo = (p) => /\.(mp4|m4v|webm|mov)$/i.test(p);
+  // 영상·소리 파일은 서버가 200MB까지 받는다 (그 밖의 파일은 25MB)
+  const maxUpload = (file) => (/\.(mp4|mov|m4v|webm|mkv|mp3|m4a|wav|aac)$/i.test(file.name || '') ? 200 : 25) * 1024 * 1024;
 
   function timeText(iso, withDate) {
     const d = new Date(iso);
@@ -660,7 +663,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>
             </button>
             ${r.kind === 'group' ? `<button class="icon-btn" id="atBtn" type="button" title="팀원 멘션"><b style="font-size:16px">@</b></button>` : ''}
-            <span class="hint">Enter 보내기 · Shift+Enter 줄바꿈 · 25MB 이하 파일</span>
+            <span class="hint">Enter 보내기 · Shift+Enter 줄바꿈 · 25MB 이하 파일 (영상 200MB)</span>
             <button class="btn primary" id="sendBtn" type="button">보내기</button>
           </div>
         </div>
@@ -683,6 +686,7 @@
     web: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>',
     files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 13h6M9 17h4"/></svg>',
     shot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+    video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg>',
     canva: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 9.5a4 4 0 1 0 0 5"/></svg>',
     figma: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h3v6H9a3 3 0 0 1 0-6zM12 3h3a3 3 0 0 1 0 6h-3zM9 9h3v6H9a3 3 0 0 1 0-6zM9 15h3v3a3 3 0 1 1-3-3z"/><circle cx="15" cy="12" r="3"/></svg>',
     code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 10l3 2-3 2M13 14h3"/></svg>',
@@ -744,6 +748,7 @@
     if (/\.(pptx?|key)$/i.test(path)) return ['banner', '발표'];
     if (/\.(json|m?js|ts|py|css|sh|bat)$/i.test(path)) return ['shot', '코드'];
     if (/\.(svg|png|jpe?g|gif|webp)$/i.test(path)) return ['card', '이미지'];
+    if (/\.(mp4|m4v|webm|mov)$/i.test(path)) return ['banner', '영상'];
     return ['doc', '문서'];
   }
   function workArt(kind, a) {
@@ -762,6 +767,7 @@
     let media;
     if (isHtml(w.path)) media = `<div class="wt-frame"><iframe src="${fileUrl(w.roomId, w.path)}" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="${esc(name)} 미리보기" scrolling="no"></iframe></div>`;
     else if (isImage(w.path)) media = `<img src="${fileUrl(w.roomId, w.path)}" alt="" loading="lazy">`;
+    else if (isVideo(w.path)) media = `<video src="${fileUrl(w.roomId, w.path)}#t=0.5" muted playsinline preload="metadata"></video>`;
     else {
       const [k] = workKind(w.path);
       media = `<div class="wt-art" style="background:linear-gradient(${150 + i * 23}deg,${mixHex(c, '#FFFFFF', 0.55)},${mixHex(c, '#1F1633', 0.25)})"><svg viewBox="0 0 100 125" preserveAspectRatio="xMidYMid meet" aria-hidden="true">${workArt(k, mixHex(c, '#1F1633', 0.1))}</svg></div>`;
@@ -1120,7 +1126,9 @@
     const name = f.name || baseName(f.path);
     const media = isHtml(f.path)
       ? `<div class="pv-frame"><iframe src="${fileUrl(roomId, f.path)}" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="${esc(name)} 미리보기" scrolling="no"></iframe></div>`
-      : `<div class="pv-frame img"><img src="${fileUrl(roomId, f.path)}" alt="${esc(name)}" loading="lazy"></div>`;
+      : isVideo(f.path)
+        ? `<div class="pv-frame img video"><video src="${fileUrl(roomId, f.path)}#t=0.5" muted playsinline preload="metadata"></video></div>`
+        : `<div class="pv-frame img"><img src="${fileUrl(roomId, f.path)}" alt="${esc(name)}" loading="lazy"></div>`;
     return `<div class="pv-tile ${st.key}">
       <button class="pv-open" type="button" data-preview="${esc(f.path)}" data-preview-room="${esc(roomId)}" aria-label="${esc(name)} 크게 보기">${media}</button>
       <div class="pv-meta"><span class="stage-badge ${st.key}">${st.label}</span><span class="pv-name" title="${esc(f.path)}">${esc(name)}</span>
@@ -1129,8 +1137,8 @@
   }
   function outputsHtml(m) {
     const list = (m.files || []).map((f) => ({ f, st: fileStage(f, m) })).sort((a, b) => STAGE_ORDER[a.st.key] - STAGE_ORDER[b.st.key]);
-    const visual = list.filter(({ f }) => isHtml(f.path) || isImage(f.path));
-    const others = list.filter(({ f }) => !isHtml(f.path) && !isImage(f.path));
+    const visual = list.filter(({ f }) => isHtml(f.path) || isImage(f.path) || isVideo(f.path));
+    const others = list.filter(({ f }) => !isHtml(f.path) && !isImage(f.path) && !isVideo(f.path));
     const shown = visual.slice(0, m.threadId ? 2 : 4);
     const rest = [...visual.slice(shown.length), ...others];
     return `${shown.length ? `<div class="pv-grid ${shown.length === 1 ? 'one' : ''}">${shown.map(({ f, st }) => previewTileHtml(m.roomId, f, st)).join('')}</div>` : ''}
@@ -1150,7 +1158,9 @@
           <button class="btn small" data-close-modal type="button">닫기</button></div>
         <div class="pv-stage" id="pvStage">${html
           ? `<div class="pv-device" style="--w:${width}px"><iframe src="${fileUrl(roomId, rel)}" sandbox="allow-scripts allow-popups" title="미리보기"></iframe></div>`
-          : `<img src="${fileUrl(roomId, rel)}" alt="${esc(baseName(rel))}">`}</div></div></div>`;
+          : isVideo(rel)
+            ? `<video class="pv-video" src="${fileUrl(roomId, rel)}" controls autoplay playsinline></video>`
+            : `<img src="${fileUrl(roomId, rel)}" alt="${esc(baseName(rel))}">`}</div></div></div>`;
       fitPreview();
     };
     root.onclick = (e) => {
@@ -1455,7 +1465,7 @@
           <input type="file" id="kickFileInput" multiple hidden>
           <button class="btn small" id="kickAttachBtn" type="button">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;margin-right:4px"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>파일 첨부</button>
-          <span class="muted small">여기로 끌어다 놓거나 Ctrl+V로 붙여 넣어도 됩니다 · 최대 10개, 각 25MB</span>
+          <span class="muted small">여기로 끌어다 놓거나 Ctrl+V로 붙여 넣어도 됩니다 · 최대 10개, 각 25MB (영상 200MB)</span>
         </div>
         <label class="pref big"><input type="checkbox" id="kickSkipQ" checked> 질문 없이 팀장 판단으로 진행 <span class="muted">(끄면 각 파트가 먼저 질문합니다)</span></label>
         <label class="pref big"><input type="checkbox" id="kickAuto"> 계획도 자동 승인 <span class="muted">(팀장이 고른 모델 그대로 바로 시작)</span></label>
@@ -1470,7 +1480,7 @@
     const upload = async (list) => {
       for (const file of list) {
         if (files.length >= 10) { toast('킥오프 첨부는 10개까지입니다.'); break; }
-        if (file.size > 25 * 1024 * 1024) { toast(`${file.name}: 25MB 이하 파일만 첨부할 수 있습니다.`); continue; }
+        if (file.size > maxUpload(file)) { toast(`${file.name}: 25MB(영상·소리는 200MB) 이하 파일만 첨부할 수 있습니다.`); continue; }
         const item = { name: file.name || '붙여넣은 이미지.png', size: file.size, uploading: true };
         files.push(item);
         renderKickFiles();
@@ -1625,7 +1635,7 @@
     const root = $('modalRoot');
     const tpls = state.templates || [];
     const models = [['sonnet', 'Sonnet (기본)'], ['opus', 'Opus (높은 품질, 사용량 많음)'], ['haiku', 'Haiku (가벼운 일)'], ...((state.status?.models || []).some((m) => m.key === 'fable') ? [['fable', 'Fable (Max 요금제)']] : [])];
-    const caps = [['web', '웹 검색·읽기'], ['files', '파일 만들기'], ['shot', '화면 캡처 (디자인 확인)'], ['code', '명령 실행 (개발·PC 작업)']];
+    const caps = [['web', '웹 검색·읽기'], ['files', '파일 만들기'], ['shot', '화면 캡처 (디자인 확인)'], ['video', '영상 분석·편집 (릴스·자막)'], ['code', '명령 실행 (개발·PC 작업)']];
     let base = cur ? cur.base : 'designer';
     const v = cur || {};
     let av = v.avatar || (window.TeamAvatar ? window.TeamAvatar.random() : '');
@@ -1908,7 +1918,7 @@
     const roomId = state.currentRoomId;
     const list = (state.attach[roomId] = state.attach[roomId] || []);
     for (const file of files) {
-      if (file.size > 25 * 1024 * 1024) { toast(`${file.name}: 25MB 이하 파일만 첨부할 수 있습니다.`); continue; }
+      if (file.size > maxUpload(file)) { toast(`${file.name}: 25MB(영상·소리는 200MB) 이하 파일만 첨부할 수 있습니다.`); continue; }
       const item = { name: file.name || '붙여넣은 이미지.png', size: file.size, uploading: true };
       list.push(item);
       renderAttachments();
