@@ -2,6 +2,8 @@
 * text=auto
 *.bat text eol=crlf
 *.cmd text eol=crlf
+# 공개 페이지에서 내려받는 설치 파일은 CRLF 그대로 보관 (Pages는 저장소 내용을 그대로 내보낸다)
+docs/*.bat binary
 # UTF-16 파일과 그림은 그대로 보관
 *.vbs binary
 *.ico binary
