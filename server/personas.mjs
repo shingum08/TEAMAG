@@ -12,7 +12,7 @@ import { PATHS } from './paths.mjs';
 const COMMON_FILE = '_공통규칙.md';
 const CUSTOM_DIR = path.join(PATHS.personas, 'custom');
 const OVERRIDES_FILE = path.join(CUSTOM_DIR, '_기본팀원_변경.json');
-const CAPS = ['web', 'files', 'code', 'shot', 'canva', 'figma', 'law', 'dart', 'kosis'];
+const CAPS = ['web', 'files', 'code', 'shot', 'video', 'canva', 'figma', 'law', 'dart', 'kosis'];
 const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 
 // 역할별 정확성 규칙을 붙일 기본 역할 (사용자가 만든 팀원은 base 로 따른다)

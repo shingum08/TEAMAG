@@ -57,7 +57,8 @@ const teams = JSON.parse(fs.readFileSync(path.join(ROOT, 'personas', '_팀.json'
 const people = fs.readdirSync(path.join(ROOT, 'personas')).filter((f) => f.endsWith('.md') && !f.startsWith('_'))
   .map((f) => ({ file: f, ...parse(fs.readFileSync(path.join(ROOT, 'personas', f), 'utf8')) }))
   .map((p) => ({ ...p, id: p.meta.id, base: p.meta.base || p.meta.id }))
-  .filter((p) => p.id && !['leader', 'operator'].includes(p.id));
+  // 영상 편집자는 TEAMAG 앱의 영상 도구(tools/video.mjs)가 있어야 일할 수 있어 플러그인에서는 뺀다
+  .filter((p) => p.id && !['leader', 'operator', 'video_editor'].includes(p.id));
 const agentName = (id) => id.replace(/_/g, '-');
 const teamOf = (p) => teams.find((t) => t.members.includes(p.id));
 const CRAFT = { researcher: ['craft/리서치_원칙.md'], market: ['craft/리서치_원칙.md'], strategist: ['craft/기획_원칙.md'], bm: ['craft/BM_원칙.md'], marketing: ['craft/마케팅_원칙.md'], content: ['craft/콘텐츠_원칙.md'], developer: ['craft/개발_원칙.md'], designer: ['design/제품UI_원칙.md', 'design/AI티_피하기.md'] };
