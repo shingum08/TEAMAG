@@ -1,6 +1,6 @@
 {
   "name": "teamag",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "description": "분야별 AI 전문가 팀 (기획·디자인·데이터·법률·마케팅·언어팀, 음악 전문가). 팀장 모드, 사용량을 아끼는 분야별 검토, 취향 기록.",
   "author": {
     "name": "shingum08"
