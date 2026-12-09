@@ -7,7 +7,7 @@ import path from 'node:path';
 
 export const MEMORY_FILE = 'work/방_기억.md';
 const MAX_ITEMS = 40; // 이보다 많으면 오래된 것부터 뺀다
-const NOTE_CHARS = 3000; // 팀원에게 주는 기억 글의 최대 길이 (약 1천 토큰)
+const NOTE_CHARS = 3000; // 팀원에게 주는 기억 글의 최대 길이 (한국어는 Claude 기준 100자에 약 106토큰 → 최대 약 3.2천 토큰)
 const ITEM_CHARS = 300;
 const PIN_RE = /^\s*(?:[-*>]\s*)?(?:\*\*)?(?:📌|기억\s*[:：])\s*(?:\*\*)?\s*(.+)$/;
 const FORGET_RE = /^\s*기억\s*지우기\s*[:：]\s*(.+)$/;
