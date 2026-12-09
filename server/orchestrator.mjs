@@ -19,7 +19,8 @@ import { reviewField, fieldOf, qualityCheck, customerPanel, panelLine, panelFeed
 import { codeChecks, codeLine, codeFeedback, needsCodeFix } from './codeChecks.mjs';
 import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
-import { ensureUnzipped } from './unzip.mjs';
+import { ensureUnzipped, CONFIG_NAME, isTextFile } from './unzip.mjs';
+import { loadTeams, teamRoster, findTeamCalls, teamMembers } from './teams.mjs';
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
 import { meterCtx, chainUsage, usageReport, tokensFor, ppOf } from './usageMeter.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
@@ -140,6 +141,25 @@ export function findMentions(text, roomMembers) {
   return found;
 }
 
+// @멘션 + @팀 호출을 풀어 맡을 팀원을 정한다. 팀으로 부른 사람이 방에 없으면 방에 들여보낸다.
+export function resolveCalls(room, text, roomMembers, { exclude = [] } = {}) {
+  const direct = findMentions(text, roomMembers);
+  const teamCalls = room.kind === 'group' ? findTeamCalls(text, Object.values(membersById())) : [];
+  const out = [...direct];
+  for (const c of teamCalls) for (const m of c.members) if (!out.some((x) => x.id === m.id)) out.push(m);
+  const targets = out.filter((m) => !exclude.includes(m.id));
+  const missing = targets.filter((m) => !room.memberIds.includes(m.id));
+  if (missing.length) {
+    room.memberIds = [...room.memberIds, ...missing.map((m) => m.id)];
+    db.setRoomMembers(room.id, room.memberIds);
+    roomMembers.push(...missing.filter((m) => !roomMembers.includes(m)));
+    broadcast('rooms', db.listRooms());
+    const by = teamCalls.filter((c) => c.members.some((m) => missing.includes(m))).map((c) => c.team.name).join('·');
+    postSystem(room.id, `${by ? `${by} 호출로 ` : ''}${missing.map(callName).join(', ')} 님이 방에 들어왔습니다.`);
+  }
+  return { targets, teamCalls };
+}
+
 function publicJob(job) {
   const { controller, chain, done, resultMessage, resultText, opts, ...rest } = job;
   return { ...rest, chainId: chain.id, threadId: chain.threadId || null, activity: rest.activity.slice(-8) };
@@ -254,7 +274,13 @@ function roomNote(room, member, roomMembers, opts = {}) {
     lines.push(
       '',
       '[단체방 협업 규칙]',
-      `- 이 방의 다른 팀원: ${others.join(', ') || '없음'}. 방에 없는 팀원은 부를 수 없다.`,
+      ...(member.id === LEADER_ID && loadTeams().length
+        ? [
+            '- 팀 (팀 이름으로 부르면 방에 없는 팀원도 들어온다):',
+            ...teamRoster(Object.values(membersById()), { exclude: [member.id, 'operator'] }).map((l) => `  ${l}`),
+            `- 이 방에 지금 있는 팀원: ${others.join(', ') || '없음'}.`,
+          ]
+        : [`- 이 방의 다른 팀원: ${others.join(', ') || '없음'}. 방에 없는 팀원은 부를 수 없다.`]),
       '- 이 방은 팀 회의실이다. 사용자는 최종 보고만 읽는다. 팀원끼리 주고받는 말은 회의 기록으로 접혀 보인다.',
       '- 다른 팀원의 의견·자료가 필요하면 답변에 "@이름"(또는 @역할)과 필요한 것을 구체적으로 쓴다. 여러 명을 부르면 동시에 답한다. 동료는 이름으로 부른다.',
       '- 맡긴 일의 결과는 모두 모이면 자동으로 너에게 다시 전달된다. 기다리지 말고 지금 답을 마쳐라.',
@@ -277,6 +303,13 @@ function roomNote(room, member, roomMembers, opts = {}) {
         `- TEAM AG(이 프로그램) 자체의 화면·기능 개선 요청이면 ${path.join(LIBRARY_DIR, 'product', 'TEAM_AG_제품목표.md')} 를 먼저 읽고 브리프의 기준으로 삼는다. 이 문서는 디자이너에게도 읽으라고 지시한다.`,
         '- 새 요청에는 팀원들이 먼저 "토픽 공유"로 짧은 판단을 남긴다. 판단은 모두가 하지만, 실제 결과물을 낼 팀원은 네가 정한다. 혼자 답할 수 있으면 아무도 부르지 않는다.',
         '- 일을 맡길 때는 @멘션으로 대상·목적·완료 기준을 구체적으로 쓴다.',
+        ...(loadTeams().length
+          ? [
+              '- 팀은 일의 단계에 맞춰 부른다: 아이디어·사업성 → @기획팀 / 화면과 코드를 만들거나 볼 때 → @디자인팀, @데이터팀 / 출시 직전 → @법률팀, @마케팅팀 (해외 출시면 @언어팀도).',
+              '- 팀을 부를 때는 "@데이터팀(보안 엔지니어, QA 테스터)"처럼 괄호에 이 일에 꼭 필요한 사람만 적는다. 팀 이름만 쓰면 그 팀의 기본 담당 1~2명이 맡는다. 팀 전원을 부르는 것은 정말 모든 각도가 필요할 때만 (사용량이 사람 수만큼 든다).',
+              '- 제품의 핵심 가치(사용자가 돈을 내는 이유)를 보는 전문가가 팀 밖에 있으면 함께 부른다. 예) 음악 앱 → 음악 전문가, 해외 사용자 → 해당 언어 통번역가.',
+            ]
+          : []),
         gradeGuide(),
         '- 같은 분야 팀원을 2명 이상 부르면 자동으로 협업한다: 방향·뼈대를 글로 논의 → 가장 좋은 방향 1명이 진행 → 나머지는 보조·평가·피드백·개선. 방향이 열려 있고 품질이 중요할 때만 여럿을 부른다.',
         '- 결과를 낸 팀원이 2명 이상이면 서로의 결과에 @멘션 댓글을 주고받고 반영한 뒤 너에게 돌아온다.',
@@ -1061,7 +1094,7 @@ async function runJob(job) {
     // 이 답에서 다른 팀원을 부르는지 먼저 본다 (부르는 답은 스레드로, 최종 답은 채널로)
     let targets =
       room.kind === 'group' && !chain.stopped && !job.opts.noDelegate
-        ? findMentions(reply.text, roomMembers).filter((m) => m.id !== member.id && m.id !== job.delegatorId)
+        ? resolveCalls(room, reply.text, roomMembers, { exclude: [member.id, job.delegatorId] }).targets
         : [];
     // 토픽 공유의 "할 일 없음"처럼 올릴 필요 없는 답은 채팅에 남기지 않는다 (사용량은 센다)
     if (job.opts.quietIf && new RegExp(job.opts.quietIf).test(String(reply.text || '').trim())) {
@@ -1315,7 +1348,9 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
   let targets;
   if (room.kind === 'dm') targets = roomMembers.slice(0, 1);
   else {
-    targets = findMentions(text, roomMembers);
+    // 사용자가 "@데이터팀 검토해줘"처럼 팀만 지목한 검토 요청은 팀장 검토 계획으로 보낸다 (팀 안에서 필요한 사람을 팀장이 고른다)
+    const teamReview = !findMentions(text, roomMembers).length && findTeamCalls(text, Object.values(membersById())).length && wantsReviewPipeline(text, msg.attachments);
+    targets = teamReview ? [] : resolveCalls(room, text, roomMembers).targets;
     if (!targets.length) {
       const leader = roomMembers.find((m) => m.id === LEADER_ID);
       if (leader) targets = [leader];
@@ -1410,7 +1445,7 @@ export function wantsReviewPipeline(text, attachments) {
 
 const SRC_TEXT = /\.(m?js|cjs|jsx|tsx?|vue|svelte|html?|css|json|md|txt|py|java|kt|swift|go|rs|rb|php|cs|sh|ya?ml|toml|xml|sql)$/i;
 // 원본에서 키워드가 나오는 곳을 줄 번호와 함께 발췌한다 (근거 위치를 그대로 인용할 수 있게)
-function grepExcerpts(base, dirRel, keywords, { maxChars = 22000, perKw = 6, around = 6 } = {}) {
+function grepExcerpts(base, dirRel, keywords, { maxChars = 22000, perKw = 6, around = 6, skipText = '' } = {}) {
   const root = path.join(base, dirRel);
   const files = [];
   const walk = (d, depth) => {
@@ -1418,7 +1453,7 @@ function grepExcerpts(base, dirRel, keywords, { maxChars = 22000, perKw = 6, aro
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const abs = path.join(d, e.name);
       if (e.isDirectory()) walk(abs, depth + 1);
-      else if (SRC_TEXT.test(e.name)) files.push(abs);
+      else if (SRC_TEXT.test(e.name) || isTextAt(abs)) files.push(abs);
     }
   };
   try { walk(root, 0); } catch { return ''; }
@@ -1440,6 +1475,7 @@ function grepExcerpts(base, dirRel, keywords, { maxChars = 22000, perKw = 6, aro
       const lines = linesOf(f);
       for (let i = 0; i < lines.length && hits < perKw && used < maxChars; i++) {
         if (!lines[i].toLowerCase().includes(low)) continue;
+        if (skipText && lines[i].trim().length > 12 && lines[i].length <= 300 && skipText.includes(lines[i].trim())) continue; // 이미 준 곳은 건너뜀
         const rel = path.relative(base, f).replace(/\\/g, '/');
         const key = `${rel}:${Math.floor(i / (around * 2))}`;
         if (seen.has(key)) continue;
@@ -1462,12 +1498,46 @@ function grepExcerpts(base, dirRel, keywords, { maxChars = 22000, perKw = 6, aro
   return out.join('\n\n');
 }
 
+function isTextAt(abs) {
+  const rel = abs.replace(/\\/g, '/');
+  if (CONFIG_NAME.test(rel)) return true;
+  if (/\.[A-Za-z0-9]{1,6}$/.test(path.basename(abs))) return false;
+  try { const st = fs.statSync(abs); return st.size <= 64 * 1024 && isTextFile(rel, fs.readFileSync(abs)); } catch { return false; }
+}
+
+// 배포·보안 설정 파일은 검색어와 상관없이 통째로 준다 (작아서 사용량 영향이 거의 없다)
+function configPack(base, dirRel, maxChars = 9000) {
+  const root = path.join(base, dirRel);
+  const found = [];
+  const walk = (d, depth) => {
+    if (depth > 6) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const abs = path.join(d, e.name);
+      if (e.isDirectory()) { if (!/^(node_modules|\.git|__MACOSX)$/.test(e.name)) walk(abs, depth + 1); }
+      else if (CONFIG_NAME.test(abs.replace(/\\/g, '/')) && !/package\.json$/i.test(e.name)) found.push(abs);
+    }
+  };
+  try { walk(root, 0); } catch { return ''; }
+  const out = [];
+  let used = 0;
+  for (const abs of found.slice(0, 12)) {
+    let t = '';
+    try { t = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+    const lines = t.split('\n').slice(0, 120).map((l, i) => `${i + 1}| ${l.length > 300 ? `${l.slice(0, 300)}…` : l}`).join('\n');
+    const block = `### ${path.relative(base, abs).replace(/\\/g, '/')} (설정 파일 전체)\n\`\`\`\n${lines}\n\`\`\``;
+    if (used + block.length > maxChars) break;
+    out.push(block);
+    used += block.length;
+  }
+  return out.join('\n\n');
+}
+
 // 지정한 줄 범위를 그대로 꺼낸다: "파일:120-160"
 function fetchRanges(base, dirRel, specs, maxChars = 12000) {
   const out = [];
   let used = 0;
   for (const s of specs) {
-    const m = String(s).match(/([\w가-힣./-]+\.[A-Za-z]{1,5})\s*[:#L ]\s*(\d+)(?:\s*[-~–]\s*(\d+))?/);
+    const m = String(s).match(/((?:[\w가-힣.-]+\/)*(?:_[\w.-]+|[\w가-힣.-]+\.[A-Za-z]{1,5}))\s*[:#L ]\s*(\d+)(?:\s*[-~–]\s*(\d+))?/);
     if (!m) continue;
     const want = m[1].replace(/^\.?\//, '');
     const cands = [path.join(base, want), path.join(base, dirRel, want)];
@@ -1490,6 +1560,61 @@ function fetchRanges(base, dirRel, specs, maxChars = 12000) {
     used += block.length;
   }
   return out.join('\n\n');
+}
+
+// 검토 계획용 팀원 목록: 팀별로 묶어 "id | 이름 | 역할"
+function pipelineRoster(staff) {
+  const lines = [];
+  const used = new Set();
+  for (const t of loadTeams()) {
+    const ms = teamMembers(t, staff).filter((m) => !used.has(m.id));
+    if (!ms.length) continue;
+    lines.push(`${t.name}:`);
+    for (const m of ms) { used.add(m.id); lines.push(`- ${m.id} | ${callName(m)} | ${m.role}`); }
+  }
+  const rest = staff.filter((m) => !used.has(m.id));
+  if (rest.length) { lines.push('개별 전문가:'); for (const m of rest) lines.push(`- ${m.id} | ${callName(m)} | ${m.role}`); }
+  return lines;
+}
+
+// 설정 파일 묶음을 받을 팀원 (코드·보안·개인정보 쪽)
+function wantsConfig(m) {
+  return /developer|security|backend|frontend|qa|privacy/.test(`${m.id} ${m.base}`) || /개발|보안|코드|백엔드|프론트|테스트|QA|개인정보/.test(m.role || '');
+}
+
+// "확인 못 한 것" 절에 적힌 이름 중, 자료 묶음에 아직 없는 것 (서버가 원본에서 찾아 반대 증거로 준다)
+function counterNames(report) {
+  const sec = String(report).split(/확인\s*못\s*한\s*것/).slice(1).join('\n').split(/\[추가 확인\]/)[0];
+  const inline = [...String(report).matchAll(/^.*확인\s*못\s*함.*$/gm)].map((m) => m[0]).join('\n');
+  const names = [...`${sec}\n${inline}`.matchAll(/`([A-Za-z_$][\w$.]{2,40})\(?\)?`/g)].map((m) => m[1].replace(/\.$/, ''));
+  return [...new Set(names)].filter((n) => !/^(true|false|null|undefined|function|const|return)$/.test(n)).slice(0, 8);
+}
+
+// 원본에 나오는 횟수가 자료 묶음보다 많은 이름만 남긴다 (못 본 곳이 있을 때만 다시 부른다)
+function unseenNames(base, dirRel, names, pack) {
+  if (!names.length) return [];
+  const count = Object.fromEntries(names.map((n) => [n, 0]));
+  const walk = (d, depth) => {
+    if (depth > 8) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const abs = path.join(d, e.name);
+      if (e.isDirectory()) walk(abs, depth + 1);
+      else if (SRC_TEXT.test(e.name) || isTextAt(abs)) {
+        let t = '';
+        try { t = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+        for (const n of names) if (t.includes(n)) count[n] += t.split(n).length - 1;
+      }
+    }
+  };
+  try { walk(path.join(base, dirRel), 0); } catch { return []; }
+  return names.filter((n) => count[n] > String(pack).split(n).length - 1);
+}
+
+// 보고서에 붙은 [확인됨]/[확인 필요] 개수 (서버가 센 것)
+function statusLine(report) {
+  const ok = (String(report).match(/\[확인됨\]/g) || []).length;
+  const need = (String(report).match(/\[확인\s*필요\]/g) || []).length;
+  return ok + need ? `항목 상태: 확인됨 ${ok} · 확인 필요 ${need}` : '';
 }
 
 const capText = (t, n) => (String(t).length > n ? `${String(t).slice(0, n)}\n…(이후 생략)` : String(t));
@@ -1527,8 +1652,11 @@ async function runReviewPipeline(room, msg, chain) {
   const request = String(msg.text || '');
   const outline = readRel(base, z.outline, 4000).split('\n## 큰 파일')[0];
   const digests = (z.digests || []).map((d) => ({ rel: d, kind: /화면문구/.test(d) ? '화면문구' : /약관/.test(d) ? '약관' : /요금/.test(d) ? '요금' : '자료' }));
-  const staff = roomMembers.filter((m) => m.id !== LEADER_ID && !m.hidden && m.id !== 'operator');
-  const maxPick = getPrefs().testMode ? TEST_MAX_MEMBERS : 5;
+  // 방에 없는 팀원도 팀으로는 고를 수 있다 (고르면 방에 들여보낸다). 사용자가 팀을 지목했으면 그 팀 안에서만 고른다.
+  const everyone = Object.values(people).filter((m) => m.id !== LEADER_ID && !m.hidden && m.id !== 'operator');
+  const userTeams = findTeamCalls(String(msg.text || ''), everyone).map((c) => c.team);
+  const staff = userTeams.length ? everyone.filter((m) => userTeams.some((t) => teamMembers(t, [m]).length)) : [...new Map([...roomMembers, ...everyone].filter((m) => m.id !== LEADER_ID && !m.hidden && m.id !== 'operator').map((m) => [m.id, m])).values()];
+  const maxPick = getPrefs().testMode ? TEST_MAX_MEMBERS : 6;
   note(`검토 방식: 서버가 자료를 모으고, 분야별 전문가가 한 번에 판단합니다 (팀장 계획 → 자료 묶음 → 분야별 검토 → 근거 대조·품질 검사 → 팀장 정리).`);
 
   // ① 팀장 계획 (도구 없음)
@@ -1541,10 +1669,12 @@ async function runReviewPipeline(room, msg, chain) {
     '',
     `[공용 자료] ${digests.map((d) => d.kind).join(', ') || '없음'}`,
     '',
-    '[팀원]',
-    ...staff.map((m) => `- ${m.id} | ${callName(m)} | ${m.role}`),
+    '[팀원 — 팀별]',
+    ...pipelineRoster(staff),
     '',
-    `[할 일] 이 요청에 꼭 필요한 분야만 골라 팀원 ${Math.min(2, maxPick)}~${maxPick}명에게 나눈다. 분야가 겹치지 않게 한다.`,
+    `[할 일] 이 요청에 꼭 필요한 분야만 골라 팀원 ${Math.min(2, maxPick)}~${maxPick}명에게 나눈다. 분야가 겹치지 않게 한다.${userTeams.length ? ` 사용자가 ${userTeams.map((t) => t.name).join('·')}을(를) 지목했다.` : ''}`,
+    '- 이 제품의 핵심 가치(사용자가 돈을 내는 이유, 예: 음악 앱의 음악 품질)를 보는 사람을 반드시 한 명 넣는다. 팀 밖의 개별 전문가여도 된다.',
+    '- 코드를 볼 때는 데이터팀 안에서 각도를 나눈다 (보안·결제 정합성·화면 성능·실사용 흐름). 같은 각도를 두 명에게 주지 않는다.',
     '각 줄 형식 (이 형식만 쓴다):',
     '@팀원id | 관점: 볼 것1; 볼 것2; 볼 것3 | 키워드: 원본에서 찾을 말 4~10개 (함수·변수·화면 문구·영어 식별자, 쉼표로) | 자료: 화면문구,약관,요금 중 필요한 것',
     '마지막 줄: 공통: 모두에게 줄 한두 문장',
@@ -1569,6 +1699,13 @@ async function runReviewPipeline(room, msg, chain) {
     say(leader, `${String(plan.text || '').trim() || '계획을 세우지 못했습니다.'}`, [], {}, false);
     return;
   }
+  const outsiders = picks.map((p) => p.m).filter((m) => !room.memberIds.includes(m.id));
+  if (outsiders.length) {
+    room.memberIds = [...room.memberIds, ...outsiders.map((m) => m.id)];
+    db.setRoomMembers(room.id, room.memberIds);
+    broadcast('rooms', db.listRooms());
+    note(`${outsiders.map(callName).join(', ')} 님이 검토를 위해 방에 들어왔습니다.`);
+  }
   say(leader, [`검토를 이렇게 나눕니다.`, ...picks.map((p) => `@${callName(p.m)} — ${p.view}`), common ? `공통: ${common}` : ''].filter(Boolean).join('\n'));
 
   // ② 자료 묶음 (서버, AI 0) → ③ 분야별 전문가 한 번에
@@ -1578,7 +1715,8 @@ async function runReviewPipeline(room, msg, chain) {
     try {
     const mats = digests.filter((d) => !p.mats || p.mats.includes(d.kind)).map((d) => `## 공용 자료: ${d.kind} (${d.rel})\n${readRel(base, d.rel, d.kind === '약관' ? 16000 : d.kind === '화면문구' ? 10000 : 7000)}`);
     const excerpts = grepExcerpts(base, z.dir, p.keywords, { maxChars: 20000 });
-    const pack = [`## 파일 목록\n${capText(outline, 2500)}`, ...mats, excerpts ? `## 원본 발췌 (키워드로 찾음 — 줄 번호는 원본 그대로)\n${excerpts}` : ''].filter(Boolean).join('\n\n');
+    const configs = wantsConfig(p.m) ? configPack(base, z.dir) : '';
+    const pack = [`## 파일 목록\n${capText(outline, 2500)}`, ...mats, configs ? `## 배포·보안 설정 파일 (서버가 통째로 넣음)\n${configs}` : '', excerpts ? `## 원본 발췌 (키워드로 찾음 — 줄 번호는 원본 그대로)\n${excerpts}` : ''].filter(Boolean).join('\n\n');
     const brief = `사용자 요청: ${request}\n맡은 관점: ${p.view}${common ? `\n공통: ${common}` : ''}`;
     const sys = buildSystemPrompt(p.m, { stageNote: `[검토 원칙]\n${principles}` });
     const model = 'sonnet'; // 한 번에 쓰는 일이라 Sonnet으로 충분하다 (반복이 없어 모델보다 자료 묶음의 질이 중요)
@@ -1600,7 +1738,10 @@ async function runReviewPipeline(room, msg, chain) {
         '[쓰는 법]',
         '- 맨 앞에 "출시 전 꼭 할 일(P0)" 목록. 본문은 항목마다: 근거 위치(자료에 나온 파일:줄·화면·문구만) / 문제 / 개선안 / 우선순위 P0·P1·P2 / 공수 S·M·L.',
         '- 자료에서 확인한 것만 사실로 쓴다. 자료에 없는 것은 "추정" 또는 "확인 못 함"으로 적는다. 줄 번호를 지어내지 않는다.',
-        '- 끝에 "확인 못 한 것" 목록.',
+        '- P0는 "확인된, 출시를 막는 결함"만. 운영 설정을 확인하라는 항목은 P0에 넣지 말고 "출시 전 점검" 목록에 따로 적는다. 항목마다 [확인됨] 또는 [확인 필요]를 붙인다.',
+        '- 구멍·우회·누락을 지적하기 전에 그것을 막는 코드(검사·캐시 삭제·예외 처리)가 자료에 있는지 먼저 찾는다. 막는 코드가 있으면 실제로 남는 구멍만 크기를 줄여 쓴다.',
+        '- 한 줄이 매우 긴(빌드·압축된) 파일을 근거로 들 때는 줄 번호와 함께 원본에서 검색할 수 있는 코드 조각을 백틱으로 적는다 (예: app/index.html:181 `function who(`).',
+        '- 끝에 "확인 못 한 것" 목록. 항목마다 원본에서 찾아볼 이름(함수·변수·파일)을 백틱으로 적는다.',
         draft
           ? '- 초안과 추가 원본을 합쳐 보고서를 완성해 처음부터 다시 쓴다. [추가 확인]은 쓰지 않는다.'
           : '- 판단에 꼭 필요한데 자료에 없는 원본이 있으면 맨 끝에 "[추가 확인]" 아래 최대 5줄로 적는다 (파일:시작줄-끝줄 또는 찾을 키워드). 서버가 꺼내 와 한 번 더 준다. 없으면 쓰지 않는다.',
@@ -1608,15 +1749,19 @@ async function runReviewPipeline(room, msg, chain) {
     });
     let r1 = await write();
     let report = String(r1.text || '');
-    const more = report.split(/\[추가 확인\]/)[1];
-    if (more && !chain.stopped) {
+    const more = report.split(/\[추가 확인\]/)[1] || '';
+    // "확인 못 함"으로 남긴 이름을 서버가 찾아 본다: 이미 처리하는 코드가 있으면 그 원본을 반대 증거로 준다
+    const unknownNames = unseenNames(base, z.dir, counterNames(report), pack);
+    if ((more || unknownNames.length) && !chain.stopped) {
       const asks = more.split('\n').map((x) => x.replace(/^[-*\s]+/, '').trim()).filter(Boolean).slice(0, 5);
-      const ranges = asks.filter((x) => /\.[A-Za-z]{1,5}\s*[:#L ]\s*\d/.test(x));
+      const ranges = asks.filter((x) => /(\.[A-Za-z]{1,5}|(^|\/)_[\w.-]+)\s*[:#L ]\s*\d/.test(x));
       const kws = asks.filter((x) => !ranges.includes(x)).map((x) => x.replace(/[`"']/g, ''));
-      const extra = [fetchRanges(base, z.dir, ranges), grepExcerpts(base, z.dir, kws, { maxChars: 8000, perKw: 3 })].filter(Boolean).join('\n\n');
+      const counter = unknownNames.length ? grepExcerpts(base, z.dir, unknownNames, { maxChars: 6000, perKw: 2, around: 4, skipText: pack }) : '';
+      const extra = [fetchRanges(base, z.dir, ranges), grepExcerpts(base, z.dir, kws, { maxChars: 8000, perKw: 3 }), counter ? `## "확인 못 함" 항목의 이름을 서버가 찾은 결과 (이미 처리하는 코드가 있는지 보고, 있으면 그 항목을 고치거나 뺀다)\n${counter}` : ''].filter(Boolean).join('\n\n');
       if (extra) {
-        note(`${callName(p.m)}: 더 보겠다는 원본 ${asks.length}곳을 서버가 꺼내 다시 줍니다.`);
-        job.act(`추가 원본 ${asks.length}곳을 받아 보고서 완성 중`);
+        const n = asks.length + (counter ? unknownNames.length : 0);
+        note(`${callName(p.m)}: 더 볼 원본과 '확인 못 함' 항목의 근거 ${n}곳을 서버가 꺼내 다시 줍니다.`);
+        job.act(`추가 원본 ${n}곳을 받아 보고서 완성 중`);
         report = String((await write(extra, report.split(/\[추가 확인\]/)[0])).text || report);
       } else report = report.split(/\[추가 확인\]/)[0];
     }
@@ -1637,7 +1782,8 @@ async function runReviewPipeline(room, msg, chain) {
     fs.mkdirSync(path.join(base, WORK_DIR), { recursive: true });
     fs.writeFileSync(path.join(base, rel), `# ${callName(p.m)} 검토 — ${p.view}\n\n${report.trim()}\n`, 'utf8');
     const quality = { field: 'review', score: qc.score || '', pass: qc.pass, revised, refs: { total: refs.total, ok: refs.ok.length, missing: refs.missing.length } };
-    const foot = [`품질 점검: ${qc.pass ? '통과' : '보완 필요'}${qc.score ? ` (점검표 ${qc.score})` : ''}${revised ? ' · 1회 보완' : ''}`, refLine(refs)].filter(Boolean);
+    // 자기 채점(점검표 점수)은 보여 주지 않는다. 서버가 실제로 확인한 것만 적는다.
+    const foot = [refLine(refs) ? `서버 대조: ${refLine(refs)}` : '', statusLine(report), revised ? '품질 검사 지적으로 1회 보완' : ''].filter(Boolean);
     say(p.m, `${capText(report.trim(), 2500)}\n\n전문: ${rel}\n\n> ${foot.join('\n> ')}`, [fileInfo(base, rel)].filter(Boolean), { quality });
     job.done();
     return { p, rel, report };
@@ -1665,9 +1811,14 @@ async function runReviewPipeline(room, msg, chain) {
       '[팀원 검토 보고서]',
       digest,
       '',
-      '[쓰는 법] 팀원 보고서를 옮겨 쓰지 않는다. 다음만 쓴다:',
-      '1. 한 줄 결론  2. 출시 전 꼭 할 일(P0) 통합 목록 — 항목·담당 분야·공수, 중복은 합친다  3. 다음 단계(P1) 5개 이내',
-      '4. 팀원끼리 겹치거나 엇갈린 판단  5. 사용자가 결정해야 할 것',
+      '[쓰는 법] 팀원 보고서를 옮겨 쓰지 않는다. 다음만, 짧게 쓴다:',
+      '1. 한 줄 결론',
+      '2. P0 — 출시를 막는 결함. 표: 번호(P0-1…) | 항목 | 근거 위치 | 상태 | 담당 분야 | 공수. 상태는 팀원이 [확인됨]으로 쓴 것만 "확인됨", 나머지는 "확인 필요". 확인 필요는 표 아래쪽에 둔다. 운영 설정 확인·측정 도구처럼 출시를 막지 않는 것은 넣지 않는다.',
+      '3. 출시 전 점검 — 코드가 아니라 운영 설정·계정·등록을 확인할 것 (체크 목록)',
+      '4. 다음 단계(P1) 5개 이내',
+      '5. 팀원끼리 엇갈린 판단과 사용자가 결정해야 할 것',
+      '- 같은 항목은 한 번만 쓴다. 3~5에서 다시 나오면 번호(P0-3)로만 가리킨다.',
+      '- 점검표 점수나 "통과" 같은 자기 평가는 쓰지 않는다.',
       '팀원 원문은 서버가 문서 끝에 부록으로 붙인다.',
     ].join('\n'),
   });

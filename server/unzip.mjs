@@ -9,6 +9,14 @@ const MAX_ENTRIES = 5000;
 const MINI_BYTES = 40 * 1024; // 테스트 모드에서 파일 하나에 남기는 양
 const MAX_TOTAL = 300 * 1024 * 1024; // 풀었을 때 합계 300MB까지 (압축 폭탄 방지)
 const TEXT_EXT = /\.(m?js|cjs|jsx|tsx?|vue|svelte|html?|css|scss|json|md|txt|py|java|kt|swift|go|rs|rb|php|c|cc|cpp|h|hpp|cs|sh|bat|ps1|ya?ml|toml|xml|svg|csv|sql|ini|env\.example|webmanifest)$/i;
+// 확장자가 없거나 _·.로 시작하는 배포·보안 설정 파일 (_headers, _redirects 등)도 텍스트로 본다
+export const CONFIG_NAME = /(^|\/)(_headers|_redirects|_routes\.json|wrangler\.(toml|jsonc?)|netlify\.toml|vercel\.json|firebase\.json|\.htaccess|robots\.txt|manifest\.json|[\w.-]*\.webmanifest|package\.json|\.env\.example|Dockerfile|Procfile|CNAME|_config\.yml)$/i;
+export function isTextFile(rel, data) {
+  if (TEXT_EXT.test(rel) || CONFIG_NAME.test(rel)) return true;
+  const name = rel.split('/').pop();
+  if (/\.[A-Za-z0-9]{1,6}$/.test(name) || !data || data.length > 64 * 1024) return false;
+  return !data.subarray(0, 4096).includes(0); // 확장자 없는 작은 파일: NUL 바이트가 없으면 텍스트
+}
 const SKIP_DIR = /(^|\/)(node_modules|\.git|__MACOSX|dist|build|\.next|\.cache)\//;
 
 function decodeName(buf, utf8) {
@@ -130,7 +138,7 @@ function writeDigests(base, dirRel, files, stem) {
   const money = [];
   const re = /(₩|\d[\d,]*\s*원(?![가-힣])|요금|가격|구독|결제|환불|무료|유료|프리미엄|\b(premium|pricing|prices?|plans?|subscriptions?|checkout|trial|quota|toss|stripe|paddle|billing)\b)/i;
   for (const f of files) {
-    if (!TEXT_EXT.test(f.rel) || money.length >= 300) continue;
+    if (!isTextFile(f.rel, f.data) || money.length >= 300) continue;
     const lines = f.data.toString('utf8').split('\n');
     for (let i = 0; i < lines.length && money.length < 300; i++) {
       const l = lines[i];
@@ -187,7 +195,7 @@ export function ensureUnzipped(base, relZip, { mini = false } = {}) {
   ];
   const big = [];
   for (const f of files) {
-    const text = TEXT_EXT.test(f.rel) ? f.data.toString('utf8') : null;
+    const text = isTextFile(f.rel, f.data) ? f.data.toString('utf8') : null;
     const info = text != null ? indexOf(f.rel, text) : null;
     out.push(`| ${f.rel} | ${kb(f.size)} | ${info ? info.lines.toLocaleString() + (info.minified ? ' (한 줄이 매우 김)' : '') : '-'} |`);
     if (info && f.size > 30 * 1024 && info.marks.length) big.push({ f, info });

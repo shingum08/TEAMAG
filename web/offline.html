@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team AG가 꺼져 있습니다</title>
+<link rel="icon" href="/icon.svg">
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #F4EFE6; color: #1F1633;
+    font: 15px/1.6 "Pretendard Variable", "Malgun Gothic", system-ui, sans-serif; }
+  main { max-width: 440px; padding: 32px; }
+  img { width: 56px; height: 56px; border-radius: 14px; }
+  h1 { font-size: 24px; margin: 18px 0 8px; }
+  p { margin: 0 0 12px; color: #4A4260; }
+  ol { padding-left: 20px; margin: 0 0 18px; color: #4A4260; }
+  li { margin: 4px 0; }
+  b { color: #1F1633; }
+  .wait { font-size: 13px; color: #655E7C; display: flex; gap: 8px; align-items: center; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #7456E8; animation: blink 1.4s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+</style>
+</head>
+<body>
+<main>
+  <img src="/icon-192.png" alt="">
+  <h1>Team AG가 꺼져 있습니다</h1>
+  <p>이 창은 내 PC에서 돌아가는 Team AG에 연결해야 열립니다.</p>
+  <ol>
+    <li>바탕화면의 <b>Team AG</b> 아이콘을 더블클릭하세요.</li>
+    <li>매번 켜기 번거로우면 설정의 <b>PC 켜면 자동 시작</b>을 켜 두세요.</li>
+  </ol>
+  <div class="wait"><span class="dot"></span>켜지면 이 창이 저절로 열립니다.</div>
+</main>
+<script>
+  setInterval(() => {
+    fetch('/api/status', { cache: 'no-store' }).then((r) => { if (r.ok) location.replace('/'); }).catch(() => {});
+  }, 3000);
+</script>
+</body>
+</html>

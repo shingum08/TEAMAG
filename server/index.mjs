@@ -20,6 +20,7 @@ import { getPrefs, setPrefs } from './prefs.mjs';
 import { randomProfile } from './names.mjs';
 import { chooseDesign, cancelDesignChoices } from './designRelay.mjs';
 import { addClient, broadcast } from './events.mjs';
+import { autostartState, setAutostart, buildPackage, packageVersion } from './install.mjs';
 import { ensureRoomDir, resolveInDir, saveUpload, fileInfo, contentTypeFor, UPLOADS_DIR } from './workspace.mjs';
 
 const settings = loadSettings();
@@ -149,6 +150,8 @@ function statusPayload() {
     alerts: settings.usageAlerts,
     workspace: PATHS.workspace,
     maxRuns: settings.chat?.maxAgentRunsPerRequest ?? 10,
+    autostart: autostartState(),
+    version: packageVersion(),
   };
 }
 
@@ -190,7 +193,14 @@ const WEB_FILES = {
   '/favicon.ico': 'teamag.ico',
   '/icon.svg': 'icon.svg',
   '/manifest.webmanifest': 'manifest.webmanifest',
+  '/sw.js': 'sw.js',
+  '/offline.html': 'offline.html',
+  '/download': 'download.html',
+  '/icon-192.png': 'icon-192.png',
+  '/icon-512.png': 'icon-512.png',
 };
+// PC가 켜질 때 자동 시작으로 실행되면 창을 열지 않는다
+const BACKGROUND = process.argv.includes('--background');
 const WEB_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -198,6 +208,7 @@ const WEB_TYPES = {
   '.ico': 'image/x-icon',
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json',
+  '.png': 'image/png',
 };
 
 function serveWeb(res, name) {
@@ -278,6 +289,12 @@ async function route(req, res) {
       });
     }
     if (pathname === '/api/status') return sendJson(res, 200, statusPayload());
+    if (pathname === '/download/TeamAG.zip') {
+      // 설치판: 코드·실행 파일만 (내 데이터·키·작업 폴더는 넣지 않는다)
+      const pkg = buildPackage();
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`TeamAG_설치판_v${pkg.version}.zip`)}` });
+      return res.end(pkg.buffer);
+    }
     if (pathname === '/api/rooms') return sendJson(res, 200, { rooms: db.listRooms() });
     if (parts[0] === 'api' && parts[1] === 'rooms' && parts[2] && parts[3] === 'messages') {
       requireRoom(parts[2]);
@@ -427,6 +444,10 @@ async function route(req, res) {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (pathname === '/api/autostart') {
+      const body = await readJson(req);
+      return sendJson(res, 200, { autostart: await setAutostart(Boolean(body.on)) });
+    }
     if (pathname === '/api/prefs') {
       const prefs = setPrefs(await readJson(req));
       broadcast('status', statusPayload());
@@ -496,7 +517,7 @@ server.on('error', async (err) => {
       const r = await fetch(`${appUrl}/api/status`);
       if (r.ok) {
         console.log('  Team AG가 이미 켜져 있어 창만 엽니다.');
-        openAppWindow();
+        if (!BACKGROUND) openAppWindow();
         setTimeout(() => process.exit(0), 1500);
         return;
       }
@@ -520,5 +541,5 @@ server.listen(port, '127.0.0.1', () => {
   if (usingApiKey()) console.log('  주의: ANTHROPIC_API_KEY가 설정되어 있어 구독이 아닌 API 사용량으로 과금됩니다.');
   console.log('  끄려면 앱의 [Team AG 끄기]를 누르거나 이 창을 닫으세요.');
   console.log('');
-  if (settings.openBrowserOnStart) openAppWindow();
+  if (settings.openBrowserOnStart && !BACKGROUND) openAppWindow();
 });

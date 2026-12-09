@@ -97,6 +97,12 @@
     return r?.name || '';
   }
 
+  // 설치형 앱: 서비스 워커(서버가 꺼져 있으면 안내 화면) + 브라우저의 설치 제안을 설정에 버튼으로
+  let installPrompt = null;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; try { renderUsage(); } catch {} });
+  window.addEventListener('appinstalled', () => { installPrompt = null; try { renderUsage(); } catch {} });
+
   async function api(path, opts = {}) {
     const res = await fetch(path, opts);
     let data = {};
@@ -524,7 +530,12 @@
       <label class="pref" title="고칠 점이 없으면 일찍 끝납니다">라운드
         <select data-pref="designRelayRounds">${[1, 2, 3].map((v) => `<option value="${v}" ${Number(s.prefs?.designRelayRounds ?? 2) === v ? 'selected' : ''}>${v}회</option>`).join('')}</select></label>
       <label class="pref" title="방향 스펙이 나오면 5분 동안 직접 고를 수 있습니다. 끄면 팀장이 고릅니다."><input type="checkbox" data-pref="designRelayOwnerGate" ${s.prefs?.designRelayOwnerGate ? 'checked' : ''}> 디자인 방향 직접 고르기</label>` : ''}` : ''}
-      </details>`;
+      </details>
+      <div class="pref-app">
+        ${installPrompt ? '<button type="button" class="pref-link" data-install-app>이 PC에 앱으로 설치</button>' : ''}
+        ${s.autostart?.supported ? `<label class="pref" title="PC가 켜질 때 Team AG를 창 없이 켜 둡니다. 앱 아이콘을 누르면 바로 열립니다."><input type="checkbox" data-autostart ${s.autostart.on ? 'checked' : ''}> PC 켜면 자동 시작</label>` : ''}
+        <a class="pref-link" href="/download" target="_blank" rel="noopener">설치·내려받기 안내${s.version ? ` · v${esc(s.version)}` : ''}</a>
+      </div>`;
     $('usage').querySelector('.pref-group')?.addEventListener('toggle', (e) => { state.prefsOpen = e.target.open; });
     checkUsageAlerts(sub, s.alerts || {});
   }
@@ -1711,6 +1722,15 @@
     }
   });
   document.addEventListener('change', async (e) => {
+    const auto = e.target.closest?.('[data-autostart]');
+    if (auto) {
+      try {
+        const r = await post('/api/autostart', { on: auto.checked });
+        if (state.status) state.status.autostart = r.autostart;
+        toast(r.autostart.on ? 'PC가 켜지면 Team AG가 창 없이 켜집니다.' : '자동 시작을 껐습니다.');
+      } catch (err) { auto.checked = !auto.checked; toast(err.message); }
+      return;
+    }
     const pref = e.target.closest?.('[data-pref]');
     if (pref) {
       const key = pref.dataset.pref;
@@ -2051,6 +2071,12 @@
       return;
     }
     if (t.closest('[data-company]')) return openCompany();
+    if (t.closest('[data-install-app]')) {
+      if (!installPrompt) return;
+      installPrompt.prompt();
+      installPrompt.userChoice.finally(() => { installPrompt = null; renderUsage(); });
+      return;
+    }
     const choose = t.closest('[data-choose]');
     if (choose) {
       const card = choose.closest('[data-gate]');

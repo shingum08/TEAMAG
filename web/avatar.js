@@ -74,9 +74,21 @@
  dohyeon:{n:'도현',role:'법률 검토자',bg:['#CFD4E4','#4C5880'],skin:'#EBC09C',hair:'#14141F',hf:'slick',of:'#1E2238',deco:'tie',acc:['sq','scale'],mouth:'flat'},
  ctrl:{n:'Ctrl',role:'PC 오퍼레이터',bg:['#5B6378','#171B29'],skin:'#C9D3E6',of:'#E8ECF5',deco:'plain',acc:['headset','antenna'],mouth:'flat',eyes:'square',box:1},
  neon:{n:'Neon',role:'그래픽 디자이너',bg:['#E6D8FF','#3A1E8C'],skin:'#EFC3A0',hair:'#C9A6FF',hf:'mohawk',of:'#14102A',deco:'plain',acc:['visor','neonline'],mouth:'smirk'},
- yeobaek:{n:'여백',role:'미니멀 디자이너',bg:['#F6EFDD','#D8C9A3'],skin:'#F4E4D2',hair:'#1A1722',hb:'bob',hf:'bob',of:'#1F1633',deco:'plain',acc:['halo'],mouth:'tiny',eyes:'min'}
+ yeobaek:{n:'여백',role:'미니멀 디자이너',bg:['#F6EFDD','#D8C9A3'],skin:'#F4E4D2',hair:'#1A1722',hb:'bob',hf:'bob',of:'#1F1633',deco:'plain',acc:['halo'],mouth:'tiny',eyes:'min'},
+ bluenote:{n:'블루노트',role:'음악 전문가',bg:['#C7D2FE','#3730A3'],skin:'#C98E66',hair:'#1A1A2E',hf:'slick',of:'#1E1B4B',deco:'vest',acc:['round','note'],mouth:'smirk'},
+ ellie:{n:'Ellie',role:'영어 통번역가',bg:['#BFDBFE','#2563EB'],skin:'#F6D5BE',hair:'#C9873E',hb:'long',hf:'long',of:'#1E3A8A',deco:'plain',acc:[],tag:'EN',mouth:'smile'},
+ yuki:{n:'유키',role:'일본어 통번역가',bg:['#FECACA','#DC2626'],skin:'#F3D3B8',hair:'#111827',hb:'bob',hf:'bob',of:'#F8FAFC',deco:'plain',acc:[],tag:'日',mouth:'tiny'},
+ lin:{n:'린',role:'중국어 통번역가',bg:['#FDE68A','#B91C1C'],skin:'#EFCBA8',hair:'#1F1F1F',hb:'bun',hf:'side',of:'#7F1D1D',deco:'plain',acc:['round'],tag:'中',mouth:'smile'},
+ kai:{n:'카이',role:'광동어 통번역가',bg:['#99F6E4','#0F766E'],skin:'#E4B48E',hair:'#262626',hf:'spiky',of:'#134E4A',deco:'hoodie',acc:[],tag:'粵',mouth:'grin'},
+ sol:{n:'Sol',role:'스페인어 통번역가',bg:['#FED7AA','#EA580C'],skin:'#D29A70',hair:'#3B2314',hb:'long',hf:'long',of:'#FFF7ED',deco:'plain',acc:[],tag:'ES',mouth:'open'},
+ shield:{n:'방패',role:'보안 엔지니어',bg:['#94A3B8','#0F172A'],skin:'#D6A27C',hair:'#0B1120',hb:'hood',of:'#0F172A',deco:'hoodie',acc:['sq','shield'],mouth:'flat'},
+ jeonghap:{n:'정합',role:'백엔드·결제 엔지니어',bg:['#A7F3D0','#065F46'],skin:'#EBC09C',hair:'#2D2D2D',hf:'side',of:'#064E3B',deco:'tie',acc:['db'],mouth:'smile'},
+ pixel:{n:'픽셀',role:'프론트엔드 엔지니어',bg:['#BAE6FD','#1D4ED8'],skin:'#F1C7A3',hair:'#4338CA',hf:'mohawk',of:'#1E293B',deco:'plain',acc:['round','bolt'],mouth:'grin'},
+ jaehyeon:{n:'재현',role:'QA 테스터',bg:['#E9D5FF','#7E22CE'],skin:'#E8B58D',hair:'#3F2A1D',hb:'bob',hf:'bob',of:'#581C87',deco:'plain',acc:['check'],mouth:'smile'},
+ boram:{n:'보람',role:'개인정보·보안 규정 전문가',bg:['#C7D2FE','#1E40AF'],skin:'#F3CFB1',hair:'#1F2937',hb:'long',hf:'long',of:'#1E3A8A',deco:'blazer',acc:['sq','lock'],mouth:'flat'},
+ hayul:{n:'하율',role:'전자상거래·소비자 전문가',bg:['#FED7AA','#9A3412'],skin:'#E2AE86',hair:'#5B3A29',hf:'slick',of:'#431407',deco:'tie',acc:['cart'],mouth:'smile'}
 };
-  const CHAR_BY_ID = { leader: 'hangyeol', researcher: 'scout', market: 'datahunter', strategist: 'seojin', bm: 'ledger', marketing: 'blaze', content: 'haru', designer: 'yunseul', developer: 'bear', legal: 'dohyeon', operator: 'ctrl', designer_graphic: 'neon', designer_minimal: 'yeobaek' };
+  const CHAR_BY_ID = { leader: 'hangyeol', researcher: 'scout', market: 'datahunter', strategist: 'seojin', bm: 'ledger', marketing: 'blaze', content: 'haru', designer: 'yunseul', developer: 'bear', legal: 'dohyeon', operator: 'ctrl', designer_graphic: 'neon', designer_minimal: 'yeobaek', musician: 'bluenote', translator_en: 'ellie', translator_ja: 'yuki', translator_zh: 'lin', translator_yue: 'kai', translator_es: 'sol', security: 'shield', backend: 'jeonghap', frontend: 'pixel', qa: 'jaehyeon', privacy: 'boram', commerce: 'hayul' };
   let UID = 0;
   function character(k, opts = {}) {
  const c=CH[k],id='tc'+(++UID),sk=c.skin,hr=c.hair||'#222',of=c.of;
@@ -151,9 +163,17 @@
   antenna:'',
   visor:`<rect x="35" y="48" width="50" height="15" rx="7.5" fill="#7456E8" opacity=".88"/><rect x="35" y="48" width="50" height="15" rx="7.5" fill="none" stroke="#E4DAFF" stroke-width="1.6"/><path d="M42 52.5 H64" stroke="#fff" stroke-opacity=".7" stroke-width="2.4" stroke-linecap="round"/>`,
   neonline:`<path d="M38 112 L60 98 L82 112" stroke="#C9A6FF" stroke-width="2.6" fill="none" stroke-linecap="round"/>`,
+  note:`<circle cx="84" cy="100" r="7.5" fill="#fff"/><path d="M86.5 94 V103.5" stroke="#3730A3" stroke-width="1.8"/><ellipse cx="84" cy="104" rx="3" ry="2.2" fill="#3730A3"/><path d="M86.5 94 Q90 95 89.5 98" stroke="#3730A3" stroke-width="1.6" fill="none"/>`,
+  shield:`<path d="M84 92 L91 95 V100 C91 104.5 88 107 84 108.5 C80 107 77 104.5 77 100 V95Z" fill="#38BDF8" stroke="#0F172A" stroke-width="1.3"/><path d="M80.8 100 L83.2 102.4 L87.6 97.6" stroke="#0F172A" stroke-width="1.6" fill="none" stroke-linecap="round"/>`,
+  db:`<ellipse cx="84" cy="94.5" rx="7" ry="2.6" fill="#D1FAE5" stroke="#065F46" stroke-width="1.2"/><path d="M77 94.5 V105 C77 108.4 91 108.4 91 105 V94.5" fill="#D1FAE5" stroke="#065F46" stroke-width="1.2"/><path d="M77 99.6 C77 103 91 103 91 99.6" stroke="#065F46" stroke-width="1.2" fill="none"/>`,
+  bolt:`<circle cx="84" cy="100" r="7.5" fill="#FDE047"/><path d="M85.5 93.5 L80.5 101 H84 L82.5 106.5 L87.8 98.8 H84.3Z" fill="#1D4ED8"/>`,
+  check:`<rect x="77" y="93" width="14" height="14" rx="3.5" fill="#fff" stroke="#7E22CE" stroke-width="1.4"/><path d="M80.4 100.2 L83.2 103 L88 97.4" stroke="#16A34A" stroke-width="2" fill="none" stroke-linecap="round"/>`,
+  lock:`<path d="M80.5 98 V95.8 C80.5 91.6 87.5 91.6 87.5 95.8 V98" stroke="#1E40AF" stroke-width="1.8" fill="none"/><rect x="78" y="97.5" width="12" height="9.5" rx="2.2" fill="#FBBF24"/><circle cx="84" cy="101.6" r="1.4" fill="#1E40AF"/>`,
+  cart:`<circle cx="84" cy="100" r="8" fill="#fff"/><path d="M78.6 95.5 H80.6 L82.4 103 H89 L90.2 97.5 H81.4" stroke="#9A3412" stroke-width="1.5" fill="none" stroke-linejoin="round"/><circle cx="83.2" cy="105.4" r="1.2" fill="#9A3412"/><circle cx="88.2" cy="105.4" r="1.2" fill="#9A3412"/>`,
   halo:`<circle cx="60" cy="56" r="40" fill="none" stroke="#1F1633" stroke-opacity=".35" stroke-width="1.5"/>`
  };
  c.acc.forEach(a=>{s+=A[a]||''});
+ if(c.tag)s+=`<rect x="${84-(c.tag.length>1?10:8)}" y="91" width="${c.tag.length>1?20:16}" height="16" rx="5" fill="#fff" stroke="${c.bg[1]}" stroke-width="1.6"/><text x="84" y="103.2" text-anchor="middle" font-size="${c.tag.length>1?9:10.5}" font-weight="800" font-family="system-ui,sans-serif" fill="${c.bg[1]}">${c.tag}</text>`;
  s+=`<rect width="120" height="120" fill="url(#${id}v)"/></svg>`;
  return s;
 }
@@ -244,5 +264,5 @@
 
   const hasCharacter = (member) => Boolean(CHAR_BY_ID[member?.id]);
   const CHARS = Object.keys(CH).map((k) => [k, CH[k].n]);
-  window.TeamAvatar = { svg, random, charKey, hasCharacter, CHAR_BY_ID, CHARS };
+  window.TeamAvatar = { svg, random, charKey, hasCharacter, character, CHAR_BY_ID, CHARS };
 })();

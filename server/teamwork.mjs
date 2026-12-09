@@ -5,6 +5,7 @@
 //     (디자이너는 designRelay.mjs의 "함께 만들기", 그 밖의 분야는 runClassTeam)
 //  4. 토픽 공유 — 모든 팀원이 요청을 보고 짧게 판단만 남긴다. 실제 결과물을 낼지는 팀장이 정한다
 //  5. 상호 코멘트 — 결과를 낸 팀원끼리 @멘션으로 짧은 댓글을 주고받고, 고칠 점은 결과물에 반영한다
+import { loadTeams, teamMembers } from './teams.mjs';
 import { reviewAxesLine } from './craft.mjs';
 import * as db from './db.mjs';
 import { broadcast } from './events.mjs';
@@ -80,8 +81,20 @@ export function shouldShareTopic(text, attachments = []) {
 export async function runTopicScan(roomId, { msg, chain }) {
   const room = db.getRoom(roomId);
   const all = people();
-  const members = (room?.memberIds || []).map((id) => all[id]).filter((m) => m && m.id !== LEADER_ID);
+  let members = (room?.memberIds || []).map((id) => all[id]).filter((m) => m && m.id !== LEADER_ID && !m.hidden);
   if (!members.length) return [];
+  // 팀원이 많으면 팀마다 대표 1명만 판단을 남긴다 (24명 전원이 매번 답하면 그것만으로 사용량이 크다)
+  if (members.length > 8 && loadTeams().length) {
+    const reps = [];
+    const inTeam = new Set();
+    for (const t of loadTeams()) {
+      const ms = teamMembers(t, members);
+      ms.forEach((m) => inTeam.add(m.id));
+      const rep = ms.find((m) => (t.core || []).includes(m.id)) || ms[0];
+      if (rep && !reps.includes(rep)) reps.push(rep);
+    }
+    members = [...reps, ...members.filter((m) => !inTeam.has(m.id) && m.id !== 'operator')];
+  }
   jamThreadNote(roomId, chain.threadId, `토픽 공유: 팀원 ${members.length}명이 요청을 보고 짧게 판단을 남깁니다. 실제 작업은 팀장이 정합니다.`);
   const attach = msg.attachments?.length ? `\n첨부: ${msg.attachments.map((a) => a.path).join(', ')}` : '';
   const text = P_TAKE.replace('{{text}}', `${String(msg.text || '').slice(0, 3000)}${attach}`);
