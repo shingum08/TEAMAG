@@ -26,6 +26,8 @@ const DEFAULTS = {
   qualityGate: true, // 리서치·기획·마케팅·콘텐츠·BM 결과물을 점검표와 숫자 검증으로 검사하고, 크게 빠지면 한 번 고치게 한다
   canva: true, // Canva 능력이 있는 팀원에게 Canva 도구를 붙인다 (9_Canva_연결.bat으로 로그인 필요)
   figma: true, // Figma 능력이 있는 팀원에게 Figma 도구를 붙인다 (10_Figma_연결.bat으로 로그인 필요)
+  markitdown: true, // 문서 첨부(PDF·Word·Excel·PPT)를 Markdown으로 바꿔 팀원에게 준다 (MarkItDown, 16_문서도구_설치.bat)
+  codeMap: true, // zip 검토 때 파일별 함수 구조(코드 지도)를 자료 묶음에 붙인다
   aiProvider: 'claude', // 'claude' = 이 PC의 Claude 로그인 또는 Claude API 키, 'gemini' = 무료 체험판 (Gemini 무료 등급만, 유료 호출 잠금)
 };
 // 무료 체험판: 도구 없이 글로만 일하고, 호출 횟수를 아끼려고 여럿이 함께 하는 기능(토픽 공유·상호 댓글·디자인 잼·Canva·Figma)은 끈다
@@ -62,6 +64,7 @@ export function setPrefs(patch = {}) {
   }
   if (typeof patch.designRelayOwnerGate === 'boolean') next.designRelayOwnerGate = patch.designRelayOwnerGate;
   if (['claude', 'gemini'].includes(patch.aiProvider)) next.aiProvider = patch.aiProvider;
+  for (const k of ['markitdown', 'codeMap']) if (typeof patch[k] === 'boolean') next[k] = patch[k];
   if (['opus', 'sonnet', 'fable'].includes(patch.leaderModel)) next.leaderModel = patch.leaderModel;
   if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.leaderEffort)) next.leaderEffort = patch.leaderEffort;
   if (['haiku', 'sonnet'].includes(patch.topicModel)) next.topicModel = patch.topicModel;

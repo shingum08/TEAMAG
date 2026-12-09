@@ -163,3 +163,76 @@ export function statusLine(report) {
   const need = (String(report).match(/\[확인\s*필요\]/g) || []).length;
   return ok + need ? `항목 상태: 확인됨 ${ok} · 확인 필요 ${need}` : '';
 }
+
+// ---------- 코드 지도 (Repomix --compress·Aider 저장소 지도 방식, AI 사용 0) ----------
+// 파일마다 함수·클래스 정의를 찾고, 코드 전체에서 몇 곳이 그 이름을 부르는지 세어 중요한 순서로 고른다.
+// keywords를 주면 그 말과 관련된 정의를 앞에 둔다 (팀원 관점에 맞춘 지도).
+// 빌드·압축된 파일(한 줄이 아주 긴 파일)도 정의 이름과 검색할 수 있는 코드 조각을 남긴다.
+const DEF_RES = [
+  [/(?:^|[\s;{}(,])(?:export\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]{2,})\s*\(([^)]{0,80})\)/g, 'function'],
+  [/(?:^|[\s;{}(,])(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]{2,})\s*=\s*(?:async\s*)?(?:function\b[^(]*\(([^)]{0,80})\)|\(([^)]{0,80})\)\s*=>|([A-Za-z_$][\w$]*)\s*=>)/g, 'const'],
+  [/(?:^|[\s;{}(,])(?:export\s+)?class\s+([A-Za-z_$][\w$]{2,})/g, 'class'],
+  [/^\s*(?:async\s+)?def\s+([A-Za-z_][\w]{2,})\s*\(([^)]{0,80})\)/gm, 'def'],
+];
+const COMMON = /^(get|set|init|main|run|test|then|catch|render|update|handle|value|data|item|name|type|list|push|call|bind|apply|toString|default|constructor|function|return|length)$/i;
+export function codeMap(base, dirRel, { keywords = [], maxDefs = 60, maxChars = 6000 } = {}) {
+  const root = path.join(base, dirRel);
+  const files = [];
+  const walk = (d, depth) => {
+    if (depth > 8) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const abs = path.join(d, e.name);
+      if (e.isDirectory()) { if (!/^(node_modules|\.git|__MACOSX|vendor|dist-cache)$/.test(e.name)) walk(abs, depth + 1); }
+      else if (/\.(m?js|cjs|jsx|tsx?|html?|py|vue|svelte)$/i.test(e.name)) files.push(abs);
+    }
+  };
+  try { walk(root, 0); } catch { return ''; }
+  const texts = new Map();
+  for (const f of files.slice(0, 400)) { try { const t = fs.readFileSync(f, 'utf8'); if (t.length < 3_000_000) texts.set(f, t); } catch {} }
+  const defs = new Map(); // name → { file, line, sig }
+  for (const [f, t] of texts) {
+    const lineStarts = [0];
+    for (let i = 0; i < t.length; i++) if (t.charCodeAt(i) === 10) lineStarts.push(i + 1);
+    const lineOf = (idx) => { let lo = 0, hi = lineStarts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (lineStarts[mid] <= idx) lo = mid; else hi = mid - 1; } return lo + 1; };
+    for (const [re, kind] of DEF_RES) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(t))) {
+        const name = m[1];
+        if (COMMON.test(name) || defs.has(name)) continue;
+        const args = (m[2] ?? m[3] ?? m[4] ?? '').replace(/\s+/g, ' ').trim();
+        const sig = kind === 'class' ? `class ${name}` : `${kind === 'def' ? 'def' : 'function'} ${name}(${args.slice(0, 60)})`;
+        defs.set(name, { file: path.relative(base, f).replace(/\\/g, '/'), line: lineOf(m.index + (m[0].length - m[0].trimStart().length)), sig });
+        if (defs.size > 3000) break;
+      }
+    }
+  }
+  if (!defs.size) return '';
+  // 참조 수: 정의 이름이 코드 전체에 나오는 횟수 - 1 (정의 자신)
+  const names = [...defs.keys()];
+  const refs = new Map(names.map((n) => [n, { count: 0, files: new Set() }]));
+  const nameRe = new RegExp(`\\b(${names.map((n) => n.replace(/\$/g, '\\$')).join('|')})\\b`, 'g');
+  for (const [f, t] of texts) {
+    nameRe.lastIndex = 0;
+    let m;
+    const rel = path.relative(base, f).replace(/\\/g, '/');
+    while ((m = nameRe.exec(t))) { const r = refs.get(m[1]); if (r) { r.count += 1; r.files.add(rel.split('/').pop()); } }
+  }
+  const kws = keywords.map((k) => String(k).toLowerCase()).filter((k) => k.length >= 2);
+  const scored = names.map((n) => {
+    const d = defs.get(n);
+    const r = refs.get(n);
+    const used = Math.max(0, r.count - 1);
+    const hit = kws.some((k) => n.toLowerCase().includes(k) || d.file.toLowerCase().includes(k));
+    return { n, d, used, files: [...r.files], score: Math.log2(2 + used) + (hit ? 6 : 0) };
+  }).filter((x) => x.used > 0 || kws.some((k) => x.n.toLowerCase().includes(k))).sort((a, b) => b.score - a.score).slice(0, maxDefs);
+  const out = [];
+  let used = 0;
+  for (const x of scored) {
+    const line = `- ${x.d.file}:${x.d.line} \`${x.d.sig}\` — 참조 ${x.used}곳${x.files.length ? ` (${x.files.slice(0, 4).join(', ')}${x.files.length > 4 ? ' 외' : ''})` : ''}`;
+    if (used + line.length > maxChars) break;
+    out.push(line);
+    used += line.length + 1;
+  }
+  return out.join('\n');
+}

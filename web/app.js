@@ -558,6 +558,8 @@
         <select data-pref="leaderEffort" data-pref-kind="text">${[['high', '높음'], ['medium', '보통'], ['low', '낮음']].map(([v, t]) => `<option value="${v}" ${(s.prefs?.leaderEffort || 'high') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label class="pref" title="새 요청을 모든 팀원이 보고 한 줄 판단을 남깁니다(가벼운 모델). 실제 작업은 팀장이 정합니다."><input type="checkbox" data-pref="topicShare" ${s.prefs?.topicShare !== false ? 'checked' : ''}> 토픽 공유 (팀원 한 줄 판단)</label>
       <label class="pref" title="결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 결과물에 반영합니다."><input type="checkbox" data-pref="crossComments" ${s.prefs?.crossComments !== false ? 'checked' : ''}> 팀원 상호 코멘트</label>
+      <label class="pref" title="PDF·Word·Excel·PPT 첨부를 서버가 글(Markdown)로 바꿔 팀원에게 줍니다. 사용량이 줄고, 무료 체험판에서도 문서를 볼 수 있습니다. 16_문서도구_설치.bat 필요."><input type="checkbox" data-pref="markitdown" ${s.prefs?.markitdown !== false ? 'checked' : ''}> 문서 변환 (MarkItDown)</label>
+      <label class="pref" title="zip 검토 때 파일별 함수 구조와 참조 수(코드 지도)를 팀장·팀원에게 줍니다. 같은 사용량으로 더 정확한 곳을 봅니다."><input type="checkbox" data-pref="codeMap" ${s.prefs?.codeMap !== false ? 'checked' : ''}> 코드 지도</label>
       <label class="pref" title="리서치·기획·마케팅·콘텐츠·BM 결과물을 분야별 점검표로 검사하고, 숫자는 실제 조회한 자료와 대조합니다. 크게 빠진 게 있으면 한 번 고치게 합니다."><input type="checkbox" data-pref="qualityGate" ${s.prefs?.qualityGate !== false ? 'checked' : ''}> 결과물 품질 검사</label>
       <label class="pref" title="켜면 팀장이 한 요청에 팀원 1명까지 Opus를 붙일 수 있습니다(판단 단계). 끄면 팀원은 Sonnet 이하로만 일합니다."><input type="checkbox" data-pref="memberOpus" ${s.prefs?.memberOpus !== false ? 'checked' : ''}> 팀원 1명 Opus 허용</label>
       <label class="pref" title="요청 하나에 쓸 5시간 사용량 예산입니다. 팀원별로 나누고, 80%에 마무리 안내, 다 쓰면 더 조사하지 않고 결과를 씁니다. 남은 사용량이 예산보다 적으면 시작 전에 묻습니다.">요청당 예산

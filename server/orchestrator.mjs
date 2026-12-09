@@ -21,6 +21,8 @@ import { verifyNumbers, numberLine, needsNumberFix } from './numbers.mjs';
 import { requestApproval, cancelApprovalsForJob } from './approvals.mjs';
 import { ensureUnzipped, CONFIG_NAME, isTextFile } from './unzip.mjs';
 import { loadTeams, teamRoster, findTeamCalls, teamMembers } from './teams.mjs';
+import { convertDoc, DOC_EXT } from './docconvert.mjs';
+import { codeMap } from './evidence.mjs';
 import { SRC_TEXT, grepExcerpts, isTextAt, configPack, fetchRanges, counterNames, unseenNames, statusLine } from './evidence.mjs';
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
 import { meterCtx, chainUsage, usageReport, tokensFor, ppOf, ppOfUsage } from './usageMeter.mjs';
@@ -210,9 +212,16 @@ function transcriptFor(room, member, lastSeenId, hasSession) {
       m.authorKind === 'user' ? '사용자' : m.authorKind === 'system' ? '안내' : `${people[m.authorId]?.name || m.authorId}${m.authorId === member.id ? '(나)' : ''}`;
     let text = m.text.length > 2500 ? `${m.text.slice(0, 2500)}…(이하 생략)` : m.text;
     const extras = [];
-    if (m.attachments.length) extras.push(`첨부: ${m.attachments.map((a) => (a.unzipped ? `${a.path} → 서버가 ${a.unzipped.dir}/ 에 풀어 둠${a.unzipped.mini ? '(테스트 모드: 파일마다 앞부분만)' : ''}. 먼저 볼 것: 목차 ${a.unzipped.outline}${(a.unzipped.digests || []).length ? `, 공용 자료 ${a.unzipped.digests.join(', ')}` : ''}` : a.path)).join(', ')}`);
+    if (m.attachments.length) extras.push(`첨부: ${m.attachments.map((a) => (a.converted ? `${a.path} → 서버가 글로 바꾼 변환본 ${a.converted.path} (원본 대신 이 변환본을 읽는다. 표·그림 위치가 꼭 필요할 때만 원본)` : a.unzipped ? `${a.path} → 서버가 ${a.unzipped.dir}/ 에 풀어 둠${a.unzipped.mini ? '(테스트 모드: 파일마다 앞부분만)' : ''}. 먼저 볼 것: 목차 ${a.unzipped.outline}${(a.unzipped.digests || []).length ? `, 공용 자료 ${a.unzipped.digests.join(', ')}` : ''}` : a.path)).join(', ')}`);
     if (m.files.length) extras.push(`만든 파일: ${m.files.map((f) => f.path).join(', ')}`);
-    const line = `[#${m.id} ${who} ${hhmm(m.createdAt)}] ${text}${extras.length ? `\n  (${extras.join(' / ')})` : ''}`;
+    // 무료 체험판은 파일을 열 수 없어서 문서 변환본의 글을 대화에 직접 넣는다
+    const inline = freeMode() ? m.attachments.filter((a) => a.converted).map((a) => {
+      try {
+        const t = fs.readFileSync(path.join(ensureRoomDir(room), a.converted.path), 'utf8');
+        return `\n[첨부 문서 ${path.basename(a.path)}의 내용]\n${t.length > 30000 ? `${t.slice(0, 30000)}\n…(이후 생략)` : t}`;
+      } catch { return ''; }
+    }).join('') : '';
+    const line = `[#${m.id} ${who} ${hhmm(m.createdAt)}] ${text}${extras.length ? `\n  (${extras.join(' / ')})` : ''}${inline}`;
     if (used + line.length > settings.contextChars && lines.length) {
       lines.unshift(`(이전 메시지 ${i + 1 + skipped}개는 생략)`);
       return lines.join('\n');
@@ -1315,6 +1324,22 @@ function briefFrom(room, msg, people, extra = null) {
 }
 
 // zip 첨부는 서버가 미리 풀고 목차를 만든다 (팀원이 압축 해제·목차 스크립트를 만드느라 쓰던 사용량 0으로)
+// 문서 첨부를 Markdown 변환본과 짝지어 둔다 (MarkItDown 스위치가 켜져 있을 때)
+export function withConverted(room, attachments = []) {
+  if (!getPrefs().markitdown || !attachments.some((a) => DOC_EXT.test(a.path || ''))) return attachments;
+  const base = ensureRoomDir(room);
+  return attachments.map((a) => {
+    if (!DOC_EXT.test(a.path || '') || a.converted) return a;
+    try {
+      const c = convertDoc(base, a.path);
+      return c ? { ...a, converted: c } : a;
+    } catch (err) {
+      console.warn('[문서 변환] 실패:', a.path, err.message);
+      return a;
+    }
+  });
+}
+
 export function withUnzipped(room, attachments = []) {
   if (!attachments.some((a) => /\.zip$/i.test(a.path || ''))) return attachments;
   const base = ensureRoomDir(room);
@@ -1342,7 +1367,7 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     threadId = root.id;
   }
 
-  attachments = withUnzipped(room, attachments);
+  attachments = withConverted(room, withUnzipped(room, attachments));
   let msg = db.addMessage({ roomId, authorKind: 'user', text, attachments, threadId });
   broadcast('message', msg);
   if (threadId) broadcast('thread', db.threadSummary(roomId, threadId));
@@ -1549,6 +1574,9 @@ async function runReviewPipeline(room, msg, chain) {
   const maxPick = getPrefs().testMode ? TEST_MAX_MEMBERS : 6;
   note(`검토 방식: 서버가 자료를 모으고, 분야별 전문가가 한 번에 판단합니다 (팀장 계획 → 자료 묶음 → 분야별 검토 → 근거 대조·품질 검사 → 팀장 정리).`);
 
+  // 코드 지도 (스위치: prefs.codeMap) — 팀장은 전체 지도, 팀원은 자기 키워드에 맞춘 지도
+  const useMap = getPrefs().codeMap !== false;
+  const globalMap = useMap ? codeMap(base, z.dir, { maxDefs: 40, maxChars: 3500 }) : '';
   // ① 팀장 계획 (도구 없음)
   const planMsg = [
     '[검토 계획 — 도구 없이 이 글만 보고 한 번에 답한다]',
@@ -1556,6 +1584,7 @@ async function runReviewPipeline(room, msg, chain) {
     '',
     `[첨부 — 서버가 풀어 둠: ${z.dir}/${z.mini ? ' (테스트 모드: 파일마다 앞부분만)' : ''}]`,
     outline,
+    ...(useMap && globalMap ? ['', '[코드 지도 — 많이 쓰이는 함수 순서, 파일:줄 · 참조 수. 키워드는 여기 있는 실제 이름으로 고른다]', globalMap] : []),
     '',
     `[공용 자료] ${digests.map((d) => d.kind).join(', ') || '없음'}`,
     '',
@@ -1606,7 +1635,8 @@ async function runReviewPipeline(room, msg, chain) {
     const mats = digests.filter((d) => !p.mats || p.mats.includes(d.kind)).map((d) => `## 공용 자료: ${d.kind} (${d.rel})\n${readRel(base, d.rel, d.kind === '약관' ? 16000 : d.kind === '화면문구' ? 10000 : 7000)}`);
     const excerpts = grepExcerpts(base, z.dir, p.keywords, { maxChars: 20000 });
     const configs = wantsConfig(p.m) ? configPack(base, z.dir) : '';
-    const pack = [`## 파일 목록\n${capText(outline, 2500)}`, ...mats, configs ? `## 배포·보안 설정 파일 (서버가 통째로 넣음)\n${configs}` : '', excerpts ? `## 원본 발췌 (키워드로 찾음 — 줄 번호는 원본 그대로)\n${excerpts}` : ''].filter(Boolean).join('\n\n');
+    const memberMap = useMap ? codeMap(base, z.dir, { keywords: p.keywords, maxDefs: 30, maxChars: 3000 }) : '';
+    const pack = [`## 파일 목록\n${capText(outline, 2500)}`, memberMap ? `## 코드 지도 (내 관점의 함수 먼저, 파일:줄 · 참조 수)\n${memberMap}` : '', ...mats, configs ? `## 배포·보안 설정 파일 (서버가 통째로 넣음)\n${configs}` : '', excerpts ? `## 원본 발췌 (키워드로 찾음 — 줄 번호는 원본 그대로)\n${excerpts}` : ''].filter(Boolean).join('\n\n');
     const brief = `사용자 요청: ${request}\n맡은 관점: ${p.view}${common ? `\n공통: ${common}` : ''}`;
     const sys = buildSystemPrompt(p.m, { stageNote: `[검토 원칙]\n${principles}` });
     const model = 'sonnet'; // 한 번에 쓰는 일이라 Sonnet으로 충분하다 (반복이 없어 모델보다 자료 묶음의 질이 중요)

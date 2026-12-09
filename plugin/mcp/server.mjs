@@ -9,7 +9,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ensureUnzipped } from './lib/unzip.mjs';
 import { verifyRefs, refLine, refFeedback } from './lib/refs.mjs';
-import { grepExcerpts, configPack, fetchRanges, counterNames, unseenNames } from './lib/evidence.mjs';
+import { grepExcerpts, configPack, fetchRanges, counterNames, unseenNames, codeMap } from './lib/evidence.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LIB = path.join(HERE, '..', 'library');
@@ -78,6 +78,12 @@ const TOOLS = [
       const cf = a.configs ? configPack(root, dir) : '';
       return [cf ? `## 배포·보안 설정 파일 (통째로)\n${cf}` : '', ex ? `## 원본 발췌 (줄 번호는 원본 그대로)\n${ex}` : '키워드로 찾은 곳이 없습니다. 다른 말로 다시 찾으세요.'].filter(Boolean).join('\n\n');
     },
+  },
+  {
+    name: 'map',
+    description: '코드 지도: 파일마다 함수·클래스 정의와 그 이름이 코드 전체에서 몇 곳에서 쓰이는지를 중요한 순서로 보여 준다 (Repomix --compress·Aider 저장소 지도 방식). keywords를 주면 관련 정의를 앞에 둔다. 검토 계획을 세우거나 팀원 키워드를 고를 때 쓴다.',
+    inputSchema: { type: 'object', properties: { dir: { type: 'string' }, keywords: { type: 'array', items: { type: 'string' } }, root: { type: 'string' } }, required: ['dir'] },
+    run(a) { const root = rootOf(a); return codeMap(root, relTo(root, a.dir), { keywords: a.keywords || [], maxDefs: 50, maxChars: 5000 }) || '정의를 찾지 못했습니다.'; },
   },
   {
     name: 'fetch',
