@@ -559,6 +559,7 @@
       <label class="pref" title="새 요청을 모든 팀원이 보고 한 줄 판단을 남깁니다(가벼운 모델). 실제 작업은 팀장이 정합니다."><input type="checkbox" data-pref="topicShare" ${s.prefs?.topicShare !== false ? 'checked' : ''}> 토픽 공유 (팀원 한 줄 판단)</label>
       <label class="pref" title="결과를 낸 팀원이 2명 이상이면 서로 @댓글을 남기고 결과물에 반영합니다."><input type="checkbox" data-pref="crossComments" ${s.prefs?.crossComments !== false ? 'checked' : ''}> 팀원 상호 코멘트</label>
       <label class="pref" title="PDF·Word·Excel·PPT 첨부를 서버가 글(Markdown)로 바꿔 팀원에게 줍니다. 사용량이 줄고, 무료 체험판에서도 문서를 볼 수 있습니다. 16_문서도구_설치.bat 필요."><input type="checkbox" data-pref="markitdown" ${s.prefs?.markitdown !== false ? 'checked' : ''}> 문서 변환 (MarkItDown)</label>
+      <label class="pref" title="디자이너가 HTML 시안을 내면 서버가 PC·모바일로 열어 캡처하고 대비·넘침·잘린 글자·작은 단추를 잽니다. 디자이너는 그 화면을 보고 한 번 고칩니다. AI 사용량은 들지 않습니다(고치기 1회 제외)."><input type="checkbox" data-pref="visualCheck" ${s.prefs?.visualCheck !== false ? 'checked' : ''}> 서버 화면 점검 (디자인)</label>
       <label class="pref" title="zip 검토 때 파일별 함수 구조와 참조 수(코드 지도)를 팀장·팀원에게 줍니다. 같은 사용량으로 더 정확한 곳을 봅니다."><input type="checkbox" data-pref="codeMap" ${s.prefs?.codeMap !== false ? 'checked' : ''}> 코드 지도</label>
       <label class="pref" title="리서치·기획·마케팅·콘텐츠·BM 결과물을 분야별 점검표로 검사하고, 숫자는 실제 조회한 자료와 대조합니다. 크게 빠진 게 있으면 한 번 고치게 합니다."><input type="checkbox" data-pref="qualityGate" ${s.prefs?.qualityGate !== false ? 'checked' : ''}> 결과물 품질 검사</label>
       <label class="pref" title="켜면 팀장이 한 요청에 팀원 1명까지 Opus를 붙일 수 있습니다(판단 단계). 끄면 팀원은 Sonnet 이하로만 일합니다."><input type="checkbox" data-pref="memberOpus" ${s.prefs?.memberOpus !== false ? 'checked' : ''}> 팀원 1명 Opus 허용</label>
@@ -575,12 +576,15 @@
       <label class="pref" title="디자이너가 2명 이상 불리면 함께 작업합니다. 사용량이 늘어납니다.">디자인 잼
         <select data-pref="designJamSize">${[[0, '끄기'], [2, '최대 2명'], [3, '최대 3명']].map(([v, t]) => `<option value="${v}" ${Number(s.prefs?.designJamSize ?? 3) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       ${Number(s.prefs?.designJamSize ?? 3) >= 2 ? `
-      <label class="pref" title="함께 만들기: 하나의 시안을 디자이너들이 구역을 나눠 돌아가며 고칩니다. 각자 시안: 각자 만들고 비평 후 통합합니다.">디자인 방식
+      <label class="pref" title="만드는 1명 + 점검(추천): 대표 디자이너가 Opus로 끝까지 만들고, 나머지는 서버 캡처를 보고 짧게 점검만 합니다. 여럿이 만들기: 예전 방식(함께 만들기·각자 시안).">디자인 방식
+        <select data-pref="designMode" data-pref-kind="text">${[['maker', '만드는 1명 + 점검 (추천)'], ['team', '여럿이 만들기']].map(([v, t]) => `<option value="${v}" ${(s.prefs?.designMode || 'maker') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      ${(s.prefs?.designMode || 'maker') === 'team' ? `
+      <label class="pref" title="함께 만들기: 하나의 시안을 디자이너들이 구역을 나눠 돌아가며 고칩니다. 각자 시안: 각자 만들고 비평 후 통합합니다.">여럿이 만드는 방식
         <select data-pref="designJamMode" data-pref-kind="text">${[['relay', '함께 만들기'], ['bakeoff', '각자 시안']].map(([v, t]) => `<option value="${v}" ${(s.prefs?.designJamMode || 'relay') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       ${(s.prefs?.designJamMode || 'relay') === 'relay' ? `
       <label class="pref" title="고칠 점이 없으면 일찍 끝납니다">라운드
         <select data-pref="designRelayRounds">${[1, 2, 3].map((v) => `<option value="${v}" ${Number(s.prefs?.designRelayRounds ?? 2) === v ? 'selected' : ''}>${v}회</option>`).join('')}</select></label>
-      <label class="pref" title="방향 스펙이 나오면 5분 동안 직접 고를 수 있습니다. 끄면 팀장이 고릅니다."><input type="checkbox" data-pref="designRelayOwnerGate" ${s.prefs?.designRelayOwnerGate ? 'checked' : ''}> 디자인 방향 직접 고르기</label>` : ''}` : ''}
+      <label class="pref" title="방향 스펙이 나오면 5분 동안 직접 고를 수 있습니다. 끄면 팀장이 고릅니다."><input type="checkbox" data-pref="designRelayOwnerGate" ${s.prefs?.designRelayOwnerGate ? 'checked' : ''}> 디자인 방향 직접 고르기</label>` : ''}` : ''}` : ''}
       </details>
       <div class="pref-app">
         ${installPrompt ? '<button type="button" class="pref-link" data-install-app>이 PC에 앱으로 설치</button>' : ''}

@@ -17,7 +17,7 @@ export function isTextFile(rel, data) {
   if (/\.[A-Za-z0-9]{1,6}$/.test(name) || !data || data.length > 64 * 1024) return false;
   return !data.subarray(0, 4096).includes(0); // 확장자 없는 작은 파일: NUL 바이트가 없으면 텍스트
 }
-const SKIP_DIR = /(^|\/)(node_modules|\.git|__MACOSX|dist|build|\.next|\.cache)\//;
+export const SKIP_DIR = /(^|\/)(node_modules|\.git|__MACOSX|dist|build|\.next|\.cache)\//;
 
 function decodeName(buf, utf8) {
   if (utf8) return buf.toString('utf8');
@@ -180,12 +180,17 @@ export function ensureUnzipped(base, relZip, { mini = false } = {}) {
     fs.writeFileSync(to, data);
     files.push({ rel, size: data.length, data });
   }
+  return outlineFromFiles(base, dirRel, files, { title: path.basename(relZip), tag, outlineRel, how: '서버가 압축을 풀어', mini });
+}
+
+// 파일 목록 → 목차(work/목차_*.md) + 공용 자료(work/자료_*.md). zip과 GitHub 원본(v1.1)이 함께 쓴다.
+export function outlineFromFiles(base, dirRel, files, { title, tag, outlineRel = `work/목차_${tag}.md`, how = '서버가', mini = false }) {
   files.sort((a, b) => a.rel.localeCompare(b.rel));
   const kb = (n) => (n >= 1024 * 1024 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
   const out = [
-    `# 목차: ${path.basename(relZip)}`,
+    `# 목차: ${title}`,
     '',
-    `서버가 압축을 풀어 \`${dirRel}/\` 에 두었다 (파일 ${files.length}개, 합계 ${kb(files.reduce((s, f) => s + f.size, 0))}). 다시 풀지 않는다.`,
+    `${how} \`${dirRel}/\` 에 두었다 (파일 ${files.length}개, 합계 ${kb(files.reduce((s, f) => s + f.size, 0))}). 다시 받지 않는다.`,
     '100KB가 넘는 파일은 통째로 읽을 수 없다. 아래 줄 번호를 보고 Grep으로 확인한 뒤 Read에 offset·limit(400줄 이하)을 붙여 필요한 곳만 읽는다.',
     '',
     '## 파일',

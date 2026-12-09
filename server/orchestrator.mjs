@@ -27,6 +27,9 @@ import { SRC_TEXT, grepExcerpts, isTextAt, configPack, fetchRanges, counterNames
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
 import { meterCtx, chainUsage, usageReport, tokensFor, ppOf, ppOfUsage } from './usageMeter.mjs';
 import { planMult, planLabel } from './plan.mjs';
+import { inspectHtml, visualIssues, visualLine } from './visualCheck.mjs';
+import { recordRequest, estimateRequest } from './requestHistory.mjs';
+import { findRepoUrls, ensureRepo, repoPatches } from './repo.mjs';
 import { ensureRoomDir, insideDir, toRel, changedFilesSince, fileInfo, UPLOADS_DIR, OUTPUTS_DIR } from './workspace.mjs';
 import { broadcast } from './events.mjs';
 import { projectModelFor, projectNote, applyTaskMarkers, onFinalReviewDone, onFinalReviewFailed } from './projects.mjs';
@@ -429,7 +432,8 @@ function instructionFor(job, people) {
   }
   if (job.reason === 'resume') {
     const names = job.waitedFor.map((id) => people[id]?.name || id).join(', ');
-    return `[이어서 할 일]\n네가 맡긴 팀원(${names})의 답이 모두 도착했다(위 대화 참고). 결과를 바탕으로 이어서 마무리하라.\n최종 보고 문서를 만들면 팀원 문서 내용을 옮겨 쓰지 않는다: 핵심 요약, 우선순위표, 겹치거나 엇갈린 의견 정리, 결정이 필요한 것만 쓴다. 문서 맨 끝에 "## 부록" 제목 아래 팀원 문서 경로(${WORK_DIR}/…md)를 한 줄에 하나씩 적으면 서버가 원문을 그대로 붙인다.${job.opts.resumeNote ? `\n${job.opts.resumeNote}` : ''}`;
+    const fails = job.chain?.failures?.length ? `\n[서버가 확인한 실패 — 보고 첫 줄에 그대로 쓴다. "아직 만들지 않았습니다"처럼 의도한 것처럼 쓰지 않는다]\n${job.chain.failures.map((x) => `- ${x.name}: ${x.what}${x.why ? ` (${x.why})` : ''}`).join('\n')}\n` : '';
+    return `${fails}[이어서 할 일]\n네가 맡긴 팀원(${names})의 답이 모두 도착했다(위 대화 참고). 결과를 바탕으로 이어서 마무리하라.\n최종 보고 문서를 만들면 팀원 문서 내용을 옮겨 쓰지 않는다: 핵심 요약, 우선순위표, 겹치거나 엇갈린 의견 정리, 결정이 필요한 것만 쓴다. 문서 맨 끝에 "## 부록" 제목 아래 팀원 문서 경로(${WORK_DIR}/…md)를 한 줄에 하나씩 적으면 서버가 원문을 그대로 붙인다.${job.opts.resumeNote ? `\n${job.opts.resumeNote}` : ''}`;
   }
   return '[너에게 온 일]\n위 대화의 마지막 사용자 메시지에 답하라.';
 }
@@ -498,8 +502,9 @@ function zipBrief(room, attachments) {
   const zs = attachments.filter((a) => a.unzipped);
   if (!zs.length) return '';
   const base = ensureRoomDir(room);
-  const parts = ['[첨부 zip — 서버가 미리 풀고 정리함]'];
+  const parts = [zs.some((a) => a.repo) ? '[첨부 — 서버가 미리 받아 정리함 (zip·GitHub 원본)]' : '[첨부 zip — 서버가 미리 풀고 정리함]'];
   for (const a of zs) {
+    if (a.repo) parts.push(`GitHub 원본: ${a.name}. 고칠 일은 원본 폴더의 실제 파일을 Edit로 고치게 맡긴다(새 시안 파일을 따로 만들지 않게). 고친 내용은 서버가 patch로 묶는다. 작업 규칙 문서(자료_작업규칙_*)를 지시에 함께 적는다.`);
     let outline = '';
     try { outline = fs.readFileSync(path.join(base, a.unzipped.outline), 'utf8'); } catch {}
     const files = outline.split('\n## 큰 파일')[0].slice(0, 5000);
@@ -654,7 +659,26 @@ function jobBudgetPp(chain, job, member) {
   if (member.id === LEADER_ID && job.reason === 'resume') return pp;
   return Math.max(0.8, Math.min(pp, Math.max(remaining, 0.8)));
 }
-export const requestBudgetPp = () => (getPrefs().testMode ? getPrefs().testBudgetPct || 8 : getPrefs().requestBudgetPct || 25);
+// v1.1 예산은 Pro 기준 %p. Max 플랜은 한도가 커서 같은 % 설정이면 2배까지 쓴다(25 → Max 5x에서 50%p = 한도의 10%) — 디자인 통합이 예산 때문에 끊기던 문제
+export const requestBudgetPp = () => (getPrefs().testMode ? getPrefs().testBudgetPct || 8 : Math.round((getPrefs().requestBudgetPct || 25) * Math.min(2, planMult())));
+const LEADER_READ_BUDGET = 30_000; // 팀장은 판단하는 사람: 원본을 오래 직접 뒤지지 않는다(Opus로 뒤지면 비싸다) — 확인은 팀원·서버 자료로
+export function estimateLine(kind, n = 1) {
+  const e = estimateRequest(kind, n);
+  if (!e) return '';
+  return `예상 사용량: 약 ${e.pp}%p (Pro 기준${planMult() > 1 ? ` · ${planLabel()} 한도로는 약 ${(e.pp / planMult()).toFixed(1)}%` : ''}) — 지난 비슷한 요청 ${e.n}번의 실측 중간값`;
+}
+// 팀원 답에서 "못 했다"를 서버가 찾는다 (팀장이 실패를 다른 말로 감싸지 못하게)
+const FAIL_RE = /[^.\n]*(만들지 못했|끝내지 못했|완성하지 못했|저장하지 못했|못 만들었|만들지 못합니다|실패했|중단했|사용량이 먼저 끝|배정된 사용량을 다 써서|캡처(가|를)? ?(하지 못|못 했|거절))[^.\n]*/;
+function detectFailure(job, reply, base, member) {
+  const missing = (job.opts.expectFiles || []).filter((rel) => !fs.existsSync(path.join(base, rel)));
+  const m = String(reply.text || '').match(FAIL_RE);
+  if (!missing.length && !m && !reply.incomplete) return null;
+  return {
+    name: callName(member),
+    what: missing.length ? `${missing.map((r) => path.basename(r)).join(', ')}을(를) 만들지 못함` : m ? m[0].replace(/\s+/g, ' ').trim().slice(0, 140) : '일부만 마침',
+    why: reply.budgetHit ? '배정된 사용량 소진' : reply.incomplete ? '작업 단계 한도' : '',
+  };
+}
 const EXPLORER_MODEL = 'haiku';
 const EXPLORER_MAX_TURNS = 30;
 const EXPLORER_READ_BUDGET = 400_000; // 탐색원은 싸니까 넉넉하게
@@ -775,7 +799,8 @@ async function runJob(job) {
       ? instructionFor(job, people)
       : `[방 "${room.name}"의 새 대화]\n${transcript || '(새 메시지 없음)'}\n\n${instructionFor(job, people)}`;
     const delegated = job.reason === 'delegated' && room.kind === 'group';
-    const useModel = o.model || projectModelFor(room.id, member.id) || (delegated ? DELEGATE_MODEL : member.id === LEADER_ID ? leaderChatModel() : member.model);
+    const makerDesign = delegated && member.capabilities.includes('shot') && getPrefs().memberOpus !== false && !isReviewTask(taskText(job, member));   // v1.1 디자인을 만드는 일은 Opus (디자인 품질은 모델 영향이 크다)
+    const useModel = o.model || projectModelFor(room.id, member.id) || (makerDesign ? 'opus' : delegated ? DELEGATE_MODEL : member.id === LEADER_ID ? leaderChatModel() : member.model);
     const tools = o.noTools ? [] : (o.tools || toolsFor(member.capabilities)).filter((t) => !(o.dropTools || []).includes(t));
     const budgetPp = tools.length ? jobBudgetPp(chain, job, member) : 0;
     const reply = await ask({
@@ -788,7 +813,7 @@ async function runJob(job) {
       notesPath: `${WORK_DIR}/노트_${member.id}.md`,
       effort: o.effort || (member.id === LEADER_ID ? leaderEffort() : undefined),
       tools,
-      readBudget: o.readBudget,
+      readBudget: o.readBudget ?? (member.id === LEADER_ID ? LEADER_READ_BUDGET : undefined),
       compactAt: member.id === LEADER_ID ? LEADER_COMPACT_AT : undefined,
       resumeCost: sessionId && !o.fresh ? sess?.cost_total || 0 : 0,
       maxTurns:
@@ -865,6 +890,29 @@ async function runJob(job) {
       for (const k of Object.keys(second.reply.usage)) second.reply.usage[k] += first.reply.usage[k] || 0;
       second.reply.toolCalls += first.reply.toolCalls;
       if (!String(second.reply.text || '').trim()) second.reply.text = first.reply.text;
+      second.reply.costUsd = (second.reply.costUsd || 0) + (first.reply.costUsd || 0);
+      return second;
+    } finally {
+      job.instruction = saved.instruction;
+      job.opts = saved.opts;
+    }
+  };
+
+  // ── v1.1 서버 화면 점검 뒤 고치기: 서버가 찍은 PC·모바일 캡처와 수치를 보고 한 번 고친다 (같은 대화를 이어서 — 만든 맥락을 그대로) ──
+  // 팀원 예산과 따로 최소 몫(1.5%p)을 보장한다: 예산이 바닥나 캡처·확인이 막히던 문제의 해결.
+  const seeAndFix = async (first, note) => {
+    job.activity.push({ at: new Date().toISOString(), text: '서버가 찍은 화면을 보고 고치는 중' });
+    emitJob(job);
+    const sess = first.reply.sessionId;
+    const saved = { instruction: job.instruction, opts: job.opts };
+    job.instruction = note;
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, minPp: 1.5, continueTurns: 8, dropTools: ['Bash', 'WebSearch', 'WebFetch'], readBudget: 150_000 };
+    try {
+      if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
+      const second = await attempt(Boolean(sess));
+      for (const k of Object.keys(second.reply.usage)) second.reply.usage[k] += first.reply.usage[k] || 0;
+      second.reply.toolCalls += first.reply.toolCalls;
+      second.reply.text = String(first.reply.text || '').trim() + (String(second.reply.text || '').trim() ? `\n\n화면을 보고 고친 점: ${String(second.reply.text).trim().split('\n').slice(0, 4).join(' ')}` : '');
       second.reply.costUsd = (second.reply.costUsd || 0) + (first.reply.costUsd || 0);
       return second;
     } finally {
@@ -1132,6 +1180,50 @@ async function runJob(job) {
       }
     }
 
+    // ── v1.1 서버 화면 점검 (디자이너가 HTML을 냈을 때) — AI 0: 서버가 PC·모바일로 열어 캡처하고 대비·넘침·잘린 글자·작은 단추를 잰다.
+    // 디자이너는 그 캡처를 직접 보고 한 번 고친다(만든 뒤 한 번도 못 보던 문제). 다시 재서 꼬리말에 붙이고, 최종 PC 캡처를 결과 카드에 올린다.
+    if (member.capabilities.includes('shot') && getPrefs().visualCheck !== false && !chain.stopped && !job.controller.signal.aborted && job.opts.jam !== 'critique' && !job.opts.noVisual) {
+      const htmls = [...new Set([...(job.opts.expectFiles || []), ...files.keys()])].filter((rel) => /\.html?$/i.test(rel) && rel.startsWith(`${OUTPUTS_DIR}/`) && fs.existsSync(path.join(base, rel))).slice(0, 2);
+      if (htmls.length) {
+        try {
+          job.activity.push({ at: new Date().toISOString(), text: '서버가 시안을 PC·모바일로 열어 확인하는 중' });
+          emitJob(job);
+          const look = async (tag) => { const out = []; for (const rel of htmls) out.push({ rel, res: await inspectHtml(base, rel, { tag }) }); return out; };
+          const firstLook = await look('1차');
+          let after = firstLook;
+          const shotLines = firstLook.flatMap((f) => f.res.shots.map((x) => `- ${htmls.length > 1 ? `${path.basename(f.rel)} ` : ''}${x.key} ${x.width}px: ${x.rel}`));
+          const issues = firstLook.flatMap((f) => visualIssues(f.res).map((x) => (htmls.length > 1 ? `${path.basename(f.rel)} ${x}` : x)));
+          const spent = chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp()) * 1.2;
+          if (shotLines.length && !job.opts.noVisualFix && !spent) {
+            const note = [
+              '[서버 화면 점검 — 한 번만 고친다]',
+              '서버가 네 시안을 실제 브라우저로 열어 캡처했다. 아래 PNG를 Read로 직접 열어 눈으로 본다:',
+              ...shotLines,
+              '',
+              issues.length ? '서버가 숫자로 잰 문제:' : '서버가 잰 수치에는 큰 문제가 없다. 화면을 보고 판단한다.',
+              ...issues.slice(0, 14).map((x) => `- ${x}`),
+              '',
+              '고칠 순서: 겹침·깨진 배치·가로 넘침·잘린 글자 → 대비 부족(글자색이나 바탕색을 바꿔 기준 이상으로) → 모바일에서 작은 단추(40px 이상) → 화면을 보고 브리프와 어긋나거나 어색한 곳 1~2개.',
+              '새로 만들지 말고 Edit로 해당 부분만 고친다. 캡처 명령은 쓰지 않는다 — 고치면 서버가 다시 잰다.',
+              '답변: 고친 것 3줄 이내.',
+            ].join('\n');
+            outcome = await seeAndFix(outcome, note);
+            after = await look('확인');
+          }
+          const line = htmls.map((rel, i) => `${htmls.length > 1 ? `${path.basename(rel)} ` : ''}${visualLine(after === firstLook ? null : firstLook[i].res, after[i].res)}`).join(' / ');
+          for (const a of after) {
+            const pc = a.res.shots.find((x) => x.key === 'PC');
+            const info = pc && fileInfo(base, pc.rel);
+            if (info) files.set(info.path, info);
+          }
+          job.visual = { shots: after.flatMap((a) => a.res.shots.map((x) => x.rel)), issues: after.flatMap((a) => visualIssues(a.res)), before: issues.length };
+          outcome.reply.text = `${String(outcome.reply.text || '').trim()}\n\n> ${line}`;
+        } catch (err) {
+          console.warn('[화면 점검] 건너뜀:', err.message);
+        }
+      }
+    }
+
     ({ reply, latestId } = outcome);
     const tokens = reply.usage.inputTokens + reply.usage.outputTokens;
     chain.calls = (chain.calls || 0) + 1;
@@ -1149,6 +1241,21 @@ async function runJob(job) {
       job.finishedAt = new Date().toISOString();
       emitJob(job);
       return;
+    }
+    // v1.1 실패 기록(팀원) · 팀장 최종 보고가 실패를 첫머리에 말하지 않으면 서버가 맨 위에 붙인다
+    if (member.id !== LEADER_ID) {
+      const f = detectFailure(job, reply, base, member);
+      if (f) (chain.failures = chain.failures || []).push(f);
+    } else if (job.reason === 'resume' && chain.failures?.length && !chain.failuresShown) {
+      chain.failuresShown = true;
+      const head = String(reply.text || '').split('\n').filter((l) => l.trim()).slice(0, 3).join(' ');
+      if (!/(못 ?(했|만들|끝|마쳤|함)|실패|빠졌|중단|끊겼)/.test(head)) reply.text = `> ⚠ 서버 확인: ${chain.failures.map((x) => `${x.name} — ${x.what}${x.why ? ` (${x.why})` : ''}`).join(' / ')}\n\n${reply.text || ''}`;
+    }
+    // v1.1 팀장이 팀원을 부르면 예상 사용량을 실측 숫자로 알린다 (요청마다 한 번)
+    if (member.id === LEADER_ID && targets.length && !chain.estimated && !job.opts.phase) {
+      chain.estimated = true;
+      const est = estimateLine('delegate', targets.length);
+      if (est) postSystem(room.id, est, { estimate: true });
     }
     let threadId = null;
     if (room.kind === 'group' && chain.threadId) {
@@ -1183,6 +1290,18 @@ async function runJob(job) {
       const fiveStart = chain.fiveStart ?? null;
       setTimeout(() => {
         const text = usageReport(chain.id, { fiveStart, fiveEnd: fiveHourPercent(), budgetPp: chain.budgetPp, detail: Boolean(getPrefs().testMode) });
+        { const u = chainUsage(chain.id); recordRequest({ kind: chain.kind || 'delegate', pp: u.pp, members: u.byMember?.size || 0, calls: u.calls || 0 }); }
+        // v1.1 GitHub 원본을 고쳤으면 patch 파일로 돌려준다
+        try {
+          const ps = repoPatches(base, stampNow());
+          for (const pt of ps) {
+            const info = fileInfo(base, pt.rel);
+            const pm = db.addMessage({ roomId: room.id, authorKind: 'system', text: `원본 저장소에서 고친 파일 ${pt.files.length}개를 patch로 묶었습니다: ${pt.files.slice(0, 8).join(', ')}${pt.files.length > 8 ? ' …' : ''}\n적용: 저장소 폴더에서 git apply "${path.basename(pt.rel)}"`, files: info ? [info] : [], meta: { patch: true } });
+            broadcast('message', pm);
+          }
+        } catch (err) {
+          console.warn('[patch] 건너뜀:', err.message);
+        }
         // 가벼운 대화(1%p 미만)는 테스트 모드가 아니면 보고를 붙이지 않는다
         if (text && (getPrefs().testMode || chainUsage(chain.id).pp >= 1)) postSystem(room.id, text, { usageReport: true });
       }, 1500);
@@ -1263,6 +1382,12 @@ async function runJob(job) {
           const total = chain.budgetPp || requestBudgetPp();
           const avail = Math.max(0, total * 0.8 - chainUsage(chain.id).pp);
           chain.memberPp = Math.max(0.8, avail / Math.max(1, targets.length));
+        }
+        // v1.1 디자인을 '만드는' 디자이너는 팀장이 sonnet을 붙였어도 Opus로 올린다 (아래 1명 한도는 그대로 적용)
+        if (getPrefs().memberOpus !== false && !isReviewTask(reply.text || '')) for (const t of targets) {
+          if (!t.capabilities.includes('shot')) continue;
+          const g = grades.get(t.id) || {};
+          if (!/opus|fable/.test(String(g.model || ''))) grades.set(t.id, { ...g, model: 'opus', effort: g.effort || 'high' });
         }
         // Opus·Fable은 한 요청에 1명까지: 넘치면 sonnet으로 낮추고 알린다 (같은 일이 sonnet이면 사용량이 절반 정도)
         const lowered = [];
@@ -1355,6 +1480,24 @@ export function withUnzipped(room, attachments = []) {
   });
 }
 
+// v1.1 메시지의 GitHub 주소 → 서버가 원본을 받아 zip처럼 정리한 '첨부'로 붙인다 (공개 저장소)
+export function withRepos(room, text, attachments = []) {
+  const urls = findRepoUrls(text);
+  if (!urls.length || freeMode()) return { attachments, errors: [] };
+  const base = ensureRoomDir(room);
+  const errors = [];
+  const add = [];
+  for (const r of urls) {
+    try {
+      const z = ensureRepo(base, r);
+      add.push({ name: `${r.owner}/${r.name} (GitHub 원본${z.repo?.commit ? ` @ ${z.repo.commit}` : ''})`, path: z.outline, size: 0, unzipped: z, repo: true });
+    } catch (err) {
+      errors.push(err.message);
+    }
+  }
+  return { attachments: [...attachments, ...add], errors };
+}
+
 // ---------- 바깥에서 부르는 함수 ----------
 export function handleUserMessage(roomId, { text, attachments = [], threadId = null }) {
   const room = db.getRoom(roomId);
@@ -1367,9 +1510,11 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     threadId = root.id;
   }
 
-  attachments = withConverted(room, withUnzipped(room, attachments));
+  const repos = withRepos(room, text, attachments);
+  attachments = withConverted(room, withUnzipped(room, repos.attachments));
   let msg = db.addMessage({ roomId, authorKind: 'user', text, attachments, threadId });
   broadcast('message', msg);
+  if (repos.errors.length) postSystem(roomId, `GitHub 원본을 받지 못했습니다: ${repos.errors.join(' / ')}`, { error: true });
   if (threadId) broadcast('thread', db.threadSummary(roomId, threadId));
   const blocked = usageBlocked();
   if (blocked) {
@@ -1550,6 +1695,24 @@ function pipeJob(room, member, chain, text) {
   };
 }
 
+// 요청이 디자인·UI 쪽인지, 사용자가 다른 분야를 직접 말했는지
+const DESIGN_REQ = /디자인|UI|UX|화면|편의|레이아웃|시안|스킨|테마|홈페이지|랜딩|사용성/i;
+const WHOLE_REQ = /전체|전반|분야별|모든 분야|출시 전|출시전|종합/;
+const EXTRA_FIELDS = [
+  { name: '기획', re: /기능|아이디어|기획|전환|수익|요금|가격/, ids: /^(strategist|bm|market|researcher)$/ },
+  { name: '음악', re: /음악|사운드|소리|화성|연주|반주/, ids: /^musician$/ },
+  { name: 'QA', re: /버그|오류|에러|결제 흐름|테스트|QA|동작/, ids: /^qa$/ },
+  { name: '법률', re: /약관|법|개인정보|광고 문구/, ids: /^(legal|privacy|commerce)$/ },
+  { name: '개발', re: /코드|성능|속도|로딩|보안/, ids: /^(developer|security|backend)$/ },
+];
+export function reviewScope(text) {
+  const t = String(text || '');
+  const design = DESIGN_REQ.test(t) && !WHOLE_REQ.test(t);
+  const extra = EXTRA_FIELDS.filter((f) => f.re.test(t));
+  const designTeam = new Set(loadTeams().find((x) => x.id === 'design')?.members || []);
+  const allows = (m) => designTeam.has(m.id) || designTeam.has(m.base) || /frontend/.test(`${m.id} ${m.base}`) || extra.some((f) => f.ids.test(m.id) || f.ids.test(m.base || ''));
+  return { design, extra: extra.map((f) => f.name), allows };
+}
 async function runReviewPipeline(room, msg, chain) {
   const people = membersById();
   const roomMembers = room.memberIds.map((id) => people[id]).filter(Boolean);
@@ -1566,13 +1729,17 @@ async function runReviewPipeline(room, msg, chain) {
   };
   const request = String(msg.text || '');
   const outline = readRel(base, z.outline, 4000).split('\n## 큰 파일')[0];
-  const digests = (z.digests || []).map((d) => ({ rel: d, kind: /화면문구/.test(d) ? '화면문구' : /약관/.test(d) ? '약관' : /요금/.test(d) ? '요금' : '자료' }));
+  const digests = (z.digests || []).map((d) => ({ rel: d, kind: /작업규칙/.test(d) ? '규칙' : /화면문구/.test(d) ? '화면문구' : /약관/.test(d) ? '약관' : /요금/.test(d) ? '요금' : '자료' }));
   // 방에 없는 팀원도 팀으로는 고를 수 있다 (고르면 방에 들여보낸다). 사용자가 팀을 지목했으면 그 팀 안에서만 고른다.
   const everyone = Object.values(people).filter((m) => m.id !== LEADER_ID && !m.hidden && m.id !== 'operator');
   const userTeams = findTeamCalls(String(msg.text || ''), everyone).map((c) => c.team);
   const staff = userTeams.length ? everyone.filter((m) => userTeams.some((t) => teamMembers(t, [m]).length)) : [...new Map([...roomMembers, ...everyone].filter((m) => m.id !== LEADER_ID && !m.hidden && m.id !== 'operator').map((m) => [m.id, m])).values()];
   const maxPick = getPrefs().testMode ? TEST_MAX_MEMBERS : 6;
   note(`검토 방식: 서버가 자료를 모으고, 분야별 전문가가 한 번에 판단합니다 (팀장 계획 → 자료 묶음 → 분야별 검토 → 근거 대조·품질 검사 → 팀장 정리).`);
+  chain.kind = 'review';
+  { const est = estimateLine('review'); if (est) note(est); }
+  // v1.1 요청 종류에 맞는 사람만: 디자인·UI 요청이면 디자인팀 + 프론트엔드 중심. 다른 분야는 사용자가 그 분야를 말했을 때만.
+  const scope = reviewScope(request);
 
   // 코드 지도 (스위치: prefs.codeMap) — 팀장은 전체 지도, 팀원은 자기 키워드에 맞춘 지도
   const useMap = getPrefs().codeMap !== false;
@@ -1592,7 +1759,9 @@ async function runReviewPipeline(room, msg, chain) {
     ...pipelineRoster(staff),
     '',
     `[할 일] 이 요청에 꼭 필요한 분야만 골라 팀원 ${Math.min(2, maxPick)}~${maxPick}명에게 나눈다. 분야가 겹치지 않게 한다.${userTeams.length ? ` 사용자가 ${userTeams.map((t) => t.name).join('·')}을(를) 지목했다.` : ''}`,
-    '- 이 제품의 핵심 가치(사용자가 돈을 내는 이유, 예: 음악 앱의 음악 품질)를 보는 사람을 반드시 한 명 넣는다. 팀 밖의 개별 전문가여도 된다.',
+    ...(scope.design
+      ? [`- 이 요청은 디자인·UI·편의성 요청이다. 디자인팀과 프론트엔드에서 고르고, ${scope.extra.length ? `사용자가 말한 분야(${scope.extra.join('·')})만 더한다` : '다른 분야(음악·결제·법률·기획)는 넣지 않는다'}. 같은 디자이너 두 명에게 같은 관점을 주지 않는다.`]
+      : ['- 이 제품의 핵심 가치(사용자가 돈을 내는 이유, 예: 음악 앱의 음악 품질)를 보는 사람을 반드시 한 명 넣는다. 팀 밖의 개별 전문가여도 된다.']),
     '- 코드를 볼 때는 데이터팀 안에서 각도를 나눈다 (보안·결제 정합성·화면 성능·실사용 흐름). 같은 각도를 두 명에게 주지 않는다.',
     '각 줄 형식 (이 형식만 쓴다):',
     '@팀원id | 관점: 볼 것1; 볼 것2; 볼 것3 | 키워드: 원본에서 찾을 말 4~10개 (함수·변수·화면 문구·영어 식별자, 쉼표로) | 자료: 화면문구,약관,요금 중 필요한 것',
@@ -1614,6 +1783,13 @@ async function runReviewPipeline(room, msg, chain) {
     picks.push({ m: who, view: field('관점'), keywords: field('키워드').split(/[,，、]/).map((x) => x.trim()).filter(Boolean), mats: field('자료') });
     if (picks.length >= maxPick) break;
   }
+  if (scope.design) {
+    const dropped = picks.filter((p) => !scope.allows(p.m));
+    if (dropped.length && dropped.length < picks.length) {
+      for (const d of dropped) picks.splice(picks.indexOf(d), 1);
+      note(`디자인 요청이라 ${dropped.map((d) => callName(d.m)).join(', ')}은(는) 이번 검토에서 뺐습니다 (필요하면 그 분야를 말씀해 주세요).`);
+    }
+  }
   if (!picks.length) {
     say(leader, `${String(plan.text || '').trim() || '계획을 세우지 못했습니다.'}`, [], {}, false);
     return;
@@ -1632,7 +1808,7 @@ async function runReviewPipeline(room, msg, chain) {
   const results = await Promise.all(picks.map(async (p) => {
     const job = pipeJob(room, p.m, chain, '자료 묶음을 받아 검토하는 중');
     try {
-    const mats = digests.filter((d) => !p.mats || p.mats.includes(d.kind)).map((d) => `## 공용 자료: ${d.kind} (${d.rel})\n${readRel(base, d.rel, d.kind === '약관' ? 16000 : d.kind === '화면문구' ? 10000 : 7000)}`);
+    const mats = digests.filter((d) => d.kind === '규칙' || !p.mats || p.mats.includes(d.kind)).map((d) => `## 공용 자료: ${d.kind} (${d.rel})\n${readRel(base, d.rel, d.kind === '약관' ? 16000 : d.kind === '화면문구' ? 10000 : 7000)}`);
     const excerpts = grepExcerpts(base, z.dir, p.keywords, { maxChars: 20000 });
     const configs = wantsConfig(p.m) ? configPack(base, z.dir) : '';
     const memberMap = useMap ? codeMap(base, z.dir, { keywords: p.keywords, maxDefs: 30, maxChars: 3000 }) : '';
@@ -1672,7 +1848,9 @@ async function runReviewPipeline(room, msg, chain) {
     const more = report.split(/\[추가 확인\]/)[1] || '';
     // "확인 못 함"으로 남긴 이름을 서버가 찾아 본다: 이미 처리하는 코드가 있으면 그 원본을 반대 증거로 준다
     const unknownNames = unseenNames(base, z.dir, counterNames(report), pack);
-    if ((more || unknownNames.length) && !chain.stopped) {
+    // v1.1 두 번째 호출은 필요할 때만: 더 볼 원본을 2곳 이상 청했거나, "확인 못 함" 이름 중 원본에 실제로 있는 것이 2개 이상일 때
+    const askN = more.split('\n').filter((x) => x.replace(/^[-*\s]+/, '').trim()).length;
+    if ((askN >= 2 || unknownNames.length >= 2) && !chain.stopped) {
       const asks = more.split('\n').map((x) => x.replace(/^[-*\s]+/, '').trim()).filter(Boolean).slice(0, 5);
       const ranges = asks.filter((x) => /(\.[A-Za-z]{1,5}|(^|\/)_[\w.-]+)\s*[:#L ]\s*\d/.test(x));
       const kws = asks.filter((x) => !ranges.includes(x)).map((x) => x.replace(/[`"']/g, ''));
@@ -1770,7 +1948,7 @@ export function runTask(roomId, memberId, instruction, opts = {}) {
     const triggerId = db.latestMessageId(roomId);
     const job = schedule(chain, member, { reason: jobOpts.phase || 'task', triggerId, instruction, opts: { noDelegate: true, ...jobOpts } });
     if (!job) return resolve({ ok: false, status: 'cancelled', text: '' });
-    job.done = (j) => resolve({ ok: j.status === 'done', status: j.status, text: j.resultText || '', message: j.resultMessage || null });
+    job.done = (j) => resolve({ ok: j.status === 'done', status: j.status, text: j.resultText || '', message: j.resultMessage || null, visual: j.visual || null });
   });
 }
 
@@ -1859,7 +2037,7 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
       isUI
         ? `2. 시안 HTML 1개를 ${x.html} 에 만든다. 실제처럼 동작하는 핵심 화면 2~3개(예: 메인 + 상세/목록 + 빈 상태)를 실제 데이터로 채운다. 맨 위 주석에 방향 이름·정보 구조(무엇을 어디에 왜)·강조색·글꼴을 적는다.`
         : `2. 시안 HTML 1개를 ${x.html} 에 만든다. 웹이면 첫 화면 + 핵심 섹션 2~3개, PPT·카드뉴스면 대표 장면 3~4장. 맨 위 주석에 방향 이름·팔레트(HEX)·글꼴·참고한 트렌드를 적는다.`,
-      `3. node "${SHOT_SCRIPT}" "${x.html}" ${x.shot} 1440 2400 로 캡처해 Read로 보고, 깨진 곳만 고친다 (다시 캡처는 1번까지).`,
+      '3. 캡처는 하지 않는다 — 저장하면 서버가 PC·모바일로 찍고 수치를 재서 돌려준다. 그걸 보고 한 번 고친다.',
       '4. 답변 5줄 이내: 방향 이름, 핵심 의도, 다른 시안과 다른 점, 스스로 아쉬운 점 1개.',
     ].join('\n');
   const made = await Promise.all(
@@ -1870,7 +2048,7 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
   if (chain.stopped) return { ok: false, text: '', files: [] };
   const ok = plans.map((x, i) => ({ ...x, reply: made[i].text || '' })).filter((x) => exists(x.html));
   if (!ok.length) return { ok: false, text: '디자인 잼에서 시안이 만들어지지 않았습니다.', files: [] };
-  const look = (x) => (exists(x.shot) ? x.shot : x.html);
+  const look = (x, i) => { const v = made[plans.findIndex((q) => q.m.id === x.m.id)]?.visual; const pc = v?.shots?.find((r) => /_PC\.png$/.test(r)); return pc || (exists(x.shot) ? x.shot : x.html); };
 
   // 2) 서로 비평 (가볍게: Sonnet, 낮은 노력, 읽기 도구만)
   let critiques = [];
@@ -1920,7 +2098,7 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
     '2. 다른 시안에서 확실히 좋은 점 1~2개만 옮긴다. 이것저것 섞어 평균값 디자인을 만들지 않는다. 비평에서 나온 고칠 점은 반영한다.',
     ...(isUI ? ['   제품 UI다: [편리한가]와 [예쁜가]를 둘 다 지킨다. 기존 화면 대비 구조·흐름·정보 표현에서 바뀐 점 3개 이상을 답변에 적는다.'] : []),
     `3. ${finalHtml} 1개로 완성한다 (웹이면 전체 페이지, PPT·카드뉴스면 전 장면). 다른 시안 파일은 고치지 말고 대안으로 둔다.`,
-    `4. PC 1440과 모바일 390으로 캡처해 직접 보고 고친다. 마지막 PC 캡처를 ${finalShot} 로 저장한다.`,
+    '4. 캡처는 하지 않는다 — 저장하면 서버가 PC·모바일로 찍고 수치를 재서 돌려준다. 그걸 보고 한 번 고친다.',
     '5. 답변 8줄 이내: 무엇을 뼈대로 골랐고 왜, 다른 시안에서 무엇을 가져왔는지, 반영한 비평, 대안 파일 이름.',
   ].join('\n');
   const altFiles = ok.map((x) => fileInfo(base, x.html)).filter(Boolean);
@@ -1945,8 +2123,118 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
   };
 }
 
-// 디자인 잼 방식 고르기: 함께 만들기(relay)가 실패하면 각자 시안(bake-off)으로 자동 전환한다.
+// ── v1.1 만드는 1명 + 점검 여럿 (기본 방식) ──
+// 디자이너 여럿이 Sonnet으로 각자 만들고 통합하던 방식은 예산이 통합 전에 끝나고, 섞인 평균값 디자인이 나왔다.
+// 이제: 대표 디자이너 1명이 Opus로 끝까지 만든다 → 서버가 화면을 찍고 재서 돌려준다(고치기 1회, runJob) →
+//       나머지 디자이너는 싼 모델로 캡처를 보고 점검표 비평만 → 대표가 마지막 1회 다듬는다(서버가 다시 잰다).
+const MAKER_MODEL = 'opus';
+const CRITIC_MODEL = 'haiku';
+export async function runDesignMaker(roomId, { designers, brief, chain, finalInternal = false, finalPhase = null, kind = designKind(brief) }) {
+  const isUI = kind === 'ui';
+  const room = db.getRoom(roomId);
+  if (!room || !designers?.length) return { ok: false, text: '', files: [] };
+  const base = ensureRoomDir(room);
+  const stamp = reserveJamStamp(roomId, base);
+  const before = { calls: chain.calls || 0, tokens: chain.tokens || 0 };
+  const [maker, ...others] = designers;
+  const critics = others.slice(0, 2);
+  const exists = (rel) => fs.existsSync(path.join(base, rel));
+  const finalHtml = `${OUTPUTS_DIR}/최종_디자인_${stamp}.html`;
+  jamThreadNote(roomId, chain.threadId, `디자인: ${callName(maker)}이(가) 끝까지 만들고 → 서버가 PC·모바일 화면을 찍어 재고 → ${critics.length ? `${critics.map(callName).join(', ')}이(가) 캡처를 보고 짧게 점검 → ` : ''}마지막 1회 다듬습니다.`);
+  const common = { internal: true, noTranscript: true, fresh: true, noSession: true, chain };
+  const taste = path.join(LIBRARY_DIR, 'design', '사용자_취향.md');
+  const makeText = [
+    '[디자인 — 너 혼자 끝까지 만든다]',
+    '[브리프]',
+    brief,
+    '',
+    ...(isUI ? [UI_JAM_NOTE, ''] : []),
+    '[할 일]',
+    `0. ${taste} 가 있으면 먼저 읽는다. 사용자가 고른 요소는 빼지 않는다.`,
+    '1. 브리프에 나온 기존 화면·첨부·원본이 있으면 필요한 부분만 본다. 기존 디자인 변수(색·글꼴)가 있으면 그 체계를 따른다.',
+    `2. ${finalHtml} 하나로 완성한다. 방향은 하나만, 끝까지 다듬는다 (대안 여러 개를 만들지 않는다). 글꼴은 2종 이하, 색은 바탕·글자·포인트를 정해 일관되게.`,
+    isUI ? '   제품 UI다: 실제 데이터로 핵심 화면 2~3개(메인 + 상세/목록 + 빈 상태 등). 모바일 390px에서도 넘치지 않게.' : '   웹이면 첫 화면 + 핵심 섹션, PPT·카드뉴스면 전 장면.',
+    '   맨 위 주석에 방향 이름·정보 구조(무엇을 어디에 왜)·팔레트(HEX)·글꼴을 적는다.',
+    '3. 캡처는 하지 않는다 — 저장하면 서버가 PC·모바일로 찍고 대비·넘침·잘린 글자를 재서 돌려준다. 그걸 보고 한 번 고친다.',
+    '4. 답변 6줄 이내: 방향 이름, 핵심 의도, 브리프의 성공 기준을 어떻게 채웠는지, 스스로 아쉬운 점 1개.',
+  ].join('\n');
+  const made = await runTask(roomId, maker.id, makeText, { ...common, phase: 'jam', jam: 'make', model: MAKER_MODEL, effort: 'high', maxTurns: 30, expectFiles: [finalHtml] });
+  if (chain.stopped) return { ok: false, text: '', files: [] };
+  if (!exists(finalHtml)) {
+    const why = `${callName(maker)}이(가) 디자인 파일(${finalHtml})을 만들지 못했습니다.${made.text ? ` 답: ${String(made.text).slice(0, 300)}` : ''}`;
+    if (!finalInternal) postSystem(roomId, `⚠ ${why}`, { error: true });
+    return { ok: false, text: why, files: [], failed: true };
+  }
+  const shots = made.visual?.shots || [];
+  const issues = made.visual?.issues || [];
+
+  // 점검 (싸게): 캡처를 보고 점검표로 짧게
+  let critiques = [];
+  if (critics.length) {
+    const crit = await Promise.all(critics.map((c) => runTask(roomId, c.id, [
+      '[디자인 점검 — 만든 사람이 아니라 보는 사람으로, 짧게]',
+      '브리프:',
+      brief.length > 1500 ? `${brief.slice(0, 1500)}…` : brief,
+      '',
+      `${callName(maker)}이(가) 만든 시안의 서버 캡처를 Read로 직접 연다:`,
+      ...(shots.length ? shots.map((r) => `- ${r}`) : [`- ${finalHtml} (캡처 없음 — HTML을 읽는다)`]),
+      issues.length ? `서버가 잰 남은 문제: ${issues.slice(0, 6).join(' / ')}` : '',
+      '',
+      isUI ? '점검표: [편리한가] 흐름이 짧은가·정보를 찾기 쉬운가·상태가 보이는가 (1~5) / [예쁜가] 정돈·위계·리듬·디테일 (1~5) / [브리프] 성공 기준을 채웠나 (1~5).'
+        : '점검표: 첫인상·위계 / 가독성 / 브리프 적합 / 개성(흔한 AI 디자인 같지 않은가) (각 1~5).',
+      '그다음 "꼭 고칠 것" 최대 3개: 화면의 어디(위치)를, 어떻게(구체적 값·방향). 취향 차이는 쓰지 않는다. 마지막에 "지킬 것" 1개.',
+      '전체 10줄 이내.',
+    ].filter(Boolean).join('\n'), { ...common, phase: 'jam', jam: 'critique', model: CRITIC_MODEL, effort: 'low', tools: ['Read'], maxTurns: 6 })));
+    if (chain.stopped) return { ok: false, text: '', files: [] };
+    critiques = critics.map((c, i) => ({ name: c.name, text: crit[i].text || '' })).filter((c) => c.text.trim());
+  }
+
+  // 마지막 1회 다듬기 (대표, 서버가 다시 재지만 고치기 반복은 하지 않는다)
+  const finalText = [
+    '[디자인 — 마지막 다듬기 1회]',
+    `네 시안: ${finalHtml}`,
+    ...(shots.length ? ['서버 캡처:', ...shots.map((r) => `- ${r}`)] : []),
+    issues.length ? `서버가 잰 남은 문제: ${issues.slice(0, 8).join(' / ')}` : '서버가 잰 수치에는 남은 문제가 없다.',
+    '',
+    critiques.length ? '점검 의견:' : '(점검 의견 없음)',
+    ...critiques.map((c) => `--- ${c.name}\n${c.text.slice(0, 1200)}`),
+    '',
+    '[할 일] "꼭 고칠 것" 중 맞는 지적과 서버가 잰 남은 문제만 Edit로 고친다. 방향을 바꾸거나 새로 만들지 않는다. 동의하지 않는 지적은 이유를 한 줄로 적는다.',
+    '답변 8줄 이내: 이 디자인의 방향과 의도, 반영한 지적, 반영하지 않은 지적과 이유, 파일 이름.',
+  ].join('\n');
+  const fin = await runTask(roomId, maker.id, finalText, {
+    ...common,
+    internal: finalInternal,
+    phase: finalPhase || (finalInternal ? 'jam' : undefined),
+    jam: 'merge',
+    model: MAKER_MODEL,
+    effort: 'medium',
+    maxTurns: 14,
+    expectFiles: [finalHtml],
+    noVisualFix: true,
+  });
+  const files = [fileInfo(base, finalHtml)].filter(Boolean);
+  return {
+    ok: fin.ok,
+    text: fin.text,
+    message: fin.message,
+    files,
+    finalHtml: exists(finalHtml) ? finalHtml : null,
+    usage: { calls: (chain.calls || 0) - before.calls, tokens: (chain.tokens || 0) - before.tokens },
+  };
+}
+
+// 디자인 방식 고르기 (v1.1): 기본은 만드는 1명 + 점검(maker). prefs.designMode='team'이면 예전 방식(함께 만들기 → 실패 시 각자 시안).
 export async function runDesignTeam(roomId, opts) {
+  if (opts.chain) {
+    opts.chain.kind = 'design';
+    const est = estimateLine('design');
+    if (est) jamThreadNote(roomId, opts.chain.threadId || null, est);
+  }
+  if (getPrefs().designMode !== 'team') {
+    console.log(`[디자인] ${roomId} 만드는 1명 + 점검 방식`);
+    return runDesignMaker(roomId, opts);
+  }
   // 제품 UI는 '각자 시안 → 편리/예쁨 비평 → 통합'으로 간다 (함께 만들기는 랜딩·홍보물 구역에 맞춰져 있다)
   if (designKind(opts.brief) === 'ui') {
     console.log(`[디자인 잼] ${roomId} 제품 UI → 각자 시안 방식`);
