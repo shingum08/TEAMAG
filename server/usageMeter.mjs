@@ -74,12 +74,15 @@ export function calibrate() {
 export const meterCtx = new AsyncLocalStorage();
 
 const chains = new Map(); // chainId → { pp, tokens, calls, byMember: Map }
-export function addUsage(chainId, { member = '?', model = '', processed = 0, usage = null, turns = 0, maxCtx = 0, firstCtx = 0, checkpoints = 0 } = {}) {
+export function addUsage(chainId, { member = '?', model = '', processed = 0, usage = null, turns = 0, maxCtx = 0, firstCtx = 0, checkpoints = 0, five = null } = {}) {
   if (!chainId) return;
   if (!chains.has(chainId)) chains.set(chainId, { pp: 0, tokens: 0, calls: 0, byMember: new Map() });
   if (chains.size > 300) chains.delete(chains.keys().next().value);
   const c = chains.get(chainId);
   const pp = usage ? ppOfUsage(model, usage) : ppOf(model, processed);
+  // v1.6 실제 5시간 사용량의 시작: 서버가 마지막으로 받은 값은 오래됐을 수 있다(그 사이 다른 Claude 사용이 섞임) → 이 요청 첫 호출이 받은 값에서 그 호출 몫을 빼서 쓴다
+  if (five != null && c.firstFive == null) { c.firstFive = five; c.firstPp = pp; }
+  if (five != null) c.lastFive = five;
   c.pp += pp;
   c.tokens += processed;
   c.calls += 1;
@@ -103,6 +106,11 @@ export function usageReport(chainId, { fiveStart = null, fiveEnd = null, budgetP
   if (!c.calls) return '';
   const k = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
   const mult = planMult();
+  if (c.firstFive != null) {
+    const start = Math.max(0, Math.round(c.firstFive - (c.firstPp || 0) / (mult || 1)));
+    if (fiveStart == null || start > fiveStart) fiveStart = start; // 서버가 갖고 있던 값이 오래됐으면(낮으면) 첫 호출 기준으로
+  }
+  if (c.lastFive != null && (fiveEnd == null || c.lastFive > fiveEnd)) fiveEnd = Math.round(c.lastFive);
   const real = fiveStart != null && fiveEnd != null && fiveEnd >= fiveStart ? ` · 실제 5시간 사용량 ${fiveStart}% → ${fiveEnd}% (${planLabel()}${mult > 1 ? `, Pro 환산 +${((fiveEnd - fiveStart) * mult).toFixed(0)}%p` : ''})` : '';
   const head = `이번 요청 사용량: 약 ${c.pp.toFixed(1)}%p (Pro 기준 추정${mult > 1 ? ` = ${planLabel()} 기준 약 ${(c.pp / mult).toFixed(1)}%p` : ''}${calib.windows ? `, 실측 ${calib.windows}구간으로 보정` : ''})${budgetPp ? ` / 예산 ${budgetPp}%p` : ''}${real} · 처리 토큰 ${k(c.tokens)}`;
   if (!detail) return head;

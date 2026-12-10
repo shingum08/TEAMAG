@@ -27,7 +27,8 @@ import { SRC_TEXT, grepExcerpts, isTextAt, configPack, fetchRanges, counterNames
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
 import { meterCtx, chainUsage, usageReport, tokensFor, ppOf, ppOfUsage } from './usageMeter.mjs';
 import { planMult, planLabel } from './plan.mjs';
-import { inspectHtml, visualIssues, visualLine, paletteOf, paletteDiff, colorDist, SKIN_MIN_DIFF } from './visualCheck.mjs';
+import { inspectHtml, visualIssues, visualLine, paletteOf, paletteDiff, colorDist, SKIN_MIN_DIFF, styleIssues, changeFromOriginal } from './visualCheck.mjs';
+import { extractTokens, tokenTable, cssFromReply, sanitizeSkinCss, injectSkin, pickDirections } from './skins.mjs';
 import { recordRequest, estimateRequest } from './requestHistory.mjs';
 import { findRepoUrls, ensureRepo, repoPatches } from './repo.mjs';
 import { rememberFrom, memoryNote, MEMORY_FILE } from './roomMemory.mjs';
@@ -1285,6 +1286,14 @@ async function runJob(job) {
           let after = firstLook;
           const shotLines = firstLook.flatMap((f) => f.res.shots.flatMap((x) => [x.rel, ...(x.slices || [])].map((r2, i) => `- ${htmls.length > 1 ? `${path.basename(f.rel)} ` : ''}${x.key}${i ? ` ${i + 1}장` : ''} ${x.width}px: ${r2}`)));
           const issues = firstLook.flatMap((f) => visualIssues(f.res).map((x) => (htmls.length > 1 ? `${path.basename(f.rel)} ${x}` : x)));
+          // v1.6 디자인 만들기면 '흔한 모양'과 '원본과 거의 같음'도 서버가 잰다 (AI 0)
+          if (job.opts.jam === 'make' || job.opts.styleCheck) {
+            for (const f of firstLook) {
+              issues.push(...styleIssues(f.res));
+              const orig = (chain.nowRes || []).map((o) => changeFromOriginal(o.res, f.res)).filter(Boolean);
+              if (orig.length && orig.every((c) => c.same)) issues.push(`원본 화면과 거의 같다(색 차이 ${Math.min(...orig.map((c) => c.color))}, 글꼴 그대로) — 개선 요청이므로 색·글꼴·주인공 표현을 눈에 띄게 바꾼다`);
+            }
+          }
           const spent = chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp()) * 1.2;
           if (shotLines.length && !job.opts.noVisualFix && !spent) {
             const note = [
@@ -1741,7 +1750,7 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
   if (soloMode) {
     // 혼자 모드: 팀원을 부르지 않는다. 첨부 zip은 팀장과 같은 안내(목차·공용 자료)를 받는다.
     const sz = zipBrief(room, msg.attachments || []);
-    const job = schedule(chain, people.solo, { reason: 'user', triggerId: msg.id, instruction: `[너에게 온 일 — 혼자 모드: 팀원을 부르지 않고 처음부터 끝까지 직접 한다]\n위 대화의 마지막 사용자 메시지(#${msg.id})를 처리하라. 맨 앞의 "/혼자"는 실험 표시이니 무시한다.${sz ? `\n\n${sz}` : ''}`, opts: { noDelegate: true, maxTurns: 60 } });
+    const job = schedule(chain, people.solo, { reason: 'user', triggerId: msg.id, instruction: `[너에게 온 일 — 혼자 모드: 팀원을 부르지 않고 처음부터 끝까지 직접 한다]\n위 대화의 마지막 사용자 메시지(#${msg.id})를 처리하라. 맨 앞의 "/혼자"는 실험 표시이니 무시한다.${sz ? `\n\n${sz}` : ''}`, opts: { noDelegate: true, maxTurns: 60, noCheckpoint: true } }); // v1.6 1:1처럼 중간에 끊지 않는다 (12/10 혼자 모드도 3번 끊겨 파일을 다시 읽었다)
     return { message: msg, jobs: job ? [publicJob(job)] : [] };
   }
   const zb = targets.length === 1 && targets[0].id === LEADER_ID ? zipBrief(room, msg.attachments || []) : '';
@@ -1962,6 +1971,7 @@ async function runReviewPipeline(room, msg, chain) {
 캡처 실패${res.error ? `: ${res.error}` : ''}`); continue; }
         nowShots.push(...res.shots.flatMap((sh) => [{ ...sh, page: pg.rel }, ...(sh.slices || []).map((r, i) => ({ ...sh, rel: r, key: `${sh.key} ${i + 2}장`, page: pg.rel }))]));
         { const pal = paletteOf(res); if (pal) (chain.nowPalettes = chain.nowPalettes || []).push({ page: pg.rel, ...pal }); } // v1.5.1 새 스킨이 지금 화면과 얼마나 다른지 잴 기준
+        (chain.nowRes = chain.nowRes || []).push({ page: pg.rel, key: pg.key, res }); // v1.6 원본과의 변화량·스킨 입히기에 쓴다
         const iss = visualIssues(res);
         parts.push(`### ${pg.rel}
 캡처: ${res.shots.map((sh) => `${sh.key} ${sh.rel}`).join(' / ')}
@@ -2132,7 +2142,11 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
         '',
         '[정할 것이 남아 있으면] 사용자에게 되묻지 않는다. 팀 기본안을 따르고, 시안 맨 위 주석과 답변에 "가정:"으로 적는다.',
       ].filter((x) => x !== '').join('\n');
-      const made = await runDesignMaker(room.id, { designers: [maker, ...critics], brief, chain, kind: 'ui' }).catch((err) => {
+      // v1.6 스킨 요청 + 원본 페이지가 있으면: 다시 그리지 않고 실제 화면에 스킨을 입혀 본다
+      const skinOnReal = wantsSkins(`사용자 요청: ${request}`) && getPrefs().skinStudio !== false && (chain.nowRes || []).length > 0;
+      const made = await (skinOnReal
+        ? runSkinStudio(room.id, { request, review: String(fin.text || ''), reviewFile: outRel, chain })
+        : runDesignMaker(room.id, { designers: [maker, ...critics], brief, chain, kind: 'ui' })).catch((err) => {
         postSystem(room.id, `시안 만들기 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true });
         return { ok: false };
       });
@@ -2200,7 +2214,9 @@ export function pickJamDesigners(designers, leadId = null) {
 }
 
 const UI_JAM_NOTE = [
-  '[이번 작업은 제품 UI다 — 홍보물 규칙(표현 글자·5~7색 팔레트·컨셉 소품)을 쓰지 않는다]',
+  '[이번 작업은 제품 UI다 — 매일 쓰는 화면이라 쓰기 편해야 하지만, 밋밋한 관리 화면이 되면 실패다]',
+  '- 개성은 한 곳에 몰아 준다: 성격 있는 제목 글꼴, 화면을 대표하는 큰 그림·캐릭터·질감 하나, 또렷한 강조색 하나. 나머지 조작부는 조용하게.',
+  '- 모든 것을 같은 모양 상자(테두리·같은 모서리·같은 그림자)로 나누지 않는다. 색면·여백·선·크기 차이로 묶는다 (서버가 상자 비율을 잰다).',
   `- 먼저 ${path.join(LIBRARY_DIR, 'design', '제품UI_원칙.md')} 를 읽는다. 브리프에 제품 목표 문서가 있으면 그것도 읽는다.`,
   '- 다른 디자이너와 "정보 구조·레이아웃 원형"이 달라야 한다. 색만 다른 시안은 실패다.',
   '- 편리함: 목적을 이루는 흐름을 짧게, 지금 상태(누가 무엇을 하는 중인지)가 보이게, 실제 콘텐츠가 주인공.',
@@ -2352,7 +2368,25 @@ const FINAL_GUARANTEE_PP = 5; // 마지막 다듬기 몫 (Pro %p)
 //   ④ 보고 고치기: 서버가 찍은 캡처를 보고 같은 대화에서 최대 2번 고친다 (한 번마다 몫을 보장)
 //   ⑤ 점검 1명(Haiku) → ⑥ 마지막 다듬기 (몫 보장)
 // ═══════════════════════════════════════════════════════════════════════════
-const STUDIO = { cards: 3, buildShare: 0.35, buildMin: 10, buildMax: 22, fixPp: 4, fixRounds: 2, shotLimit: 2 }; // 만들기 몫 상한 22%p: 1:1 추정(약 30%p 전체)의 1.3배 안에 들도록
+// v1.6 참고 그림: 대표님이 좋아한 시안 캡처 (PC의 data/design_refs/ — 공개 저장소에 올리지 않는다, 또는 library/design/refs/)
+// 방 폴더 work/refs/ 로 복사해 팀원이 Read로 열 수 있게 한다
+export function designRefs(base, max = 2) {
+  const dirs = [path.join(PATHS.data, 'design_refs'), path.join(LIBRARY_DIR, 'design', 'refs')];
+  const out = [];
+  for (const d of dirs) {
+    let names = [];
+    try { names = fs.readdirSync(d).filter((n) => /\.(png|jpe?g|webp)$/i.test(n)).sort(); } catch { continue; }
+    for (const n of names) {
+      if (out.length >= max) break;
+      const rel = `${WORK_DIR}/refs/${n}`;
+      try { fs.mkdirSync(path.join(base, WORK_DIR, 'refs'), { recursive: true }); if (!fs.existsSync(path.join(base, rel))) fs.copyFileSync(path.join(d, n), path.join(base, rel)); out.push(rel); } catch { /* 건너뜀 */ }
+    }
+  }
+  return out;
+}
+const refsNote = (refs) => (refs.length ? `[참고 그림 — 대표님이 좋아한 시안. 이 수준의 완성도·개성이 기준이다(내용을 베끼지는 않는다). 먼저 Read로 연다]\n${refs.map((r) => `- ${r}`).join('\n')}\n` : '');
+
+const STUDIO = { cards: 3, buildShare: 0.35, buildMin: 10, buildMax: 22, fixPp: 4, fixRounds: 2, shotLimit: 2, skins: 4 }; // 만들기 몫 상한 22%p: 1:1 추정(약 30%p 전체)의 1.3배 안에 들도록
 function designMaterials(kind, { full = true } = {}) { // full=false: 컨셉 카드용 (짧게)
   const rd = (f, n) => { try { return capText(fs.readFileSync(path.join(LIBRARY_DIR, 'design', f), 'utf8').trim(), n); } catch { return ''; } };
   const heads = (f, n) => { try { return capText(fs.readFileSync(path.join(LIBRARY_DIR, 'design', f), 'utf8').split('\n').filter((l) => /^#{1,3} /.test(l)).join('\n'), n); } catch { return ''; } };
@@ -2484,8 +2518,58 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
   const skins = skinMode ? good.slice(0, STUDIO.cards).map((c, i) => ({ id: `skin${i + 1}`, name: cardName(c.text, i), who: c.who, text: c.text, pal: cardPalette(c.text) })) : [];
   let chosen = skinMode ? null : good[0] || null;
   let pickWhy = '';
+  let pickedByEye = false;
+  const refs = designRefs(base);
+  // v1.6 ②' 제품 UI는 카드마다 첫 화면 한 장을 실제로 그려(Sonnet) 서버가 찍고, 팀장(Opus)이 그림을 보고 고른다 — 예쁜지는 글로 고를 수 없다
+  if (!skinMode && isUI && getPrefs().visualDrafts !== false && good.length > 1 && left() > STUDIO.buildMin + 8) {
+    jamThreadNote(roomId, chain.threadId, `카드 ${good.length}장마다 첫 화면 한 장을 실제로 그려 서버가 찍고, 팀장이 그림을 보고 고릅니다.`);
+    const files = good.map((c, i) => `${WORK_DIR}/drafts/시안_${stamp}_${i + 1}.html`);
+    const draftText = (c, rel) => [
+      '[첫 화면 시안 — 한 장만. 눈으로 비교하려고 그린다]',
+      '[브리프]', cardBrief(brief), '',
+      `[네 컨셉 카드 — 이대로 그린다]\n${c.text}`, '',
+      refsNote(refs),
+      '[할 일]',
+      `1. ${rel} 하나에 이 컨셉의 첫 화면 한 장(PC 1440 기준, 모바일에서 깨지지 않게)을 그린다. 설정창·빈 화면·오류 화면은 그리지 않는다.`,
+      '2. 실제 문구·실제 내용으로. 큰 제목·그림·질감 중 하나에 힘을 몰아 준다. 같은 모양 상자로 화면을 채우지 않는다.',
+      '3. 원본 큰 파일은 읽지 않는다. 지금 화면이 궁금하면 브리프의 캡처만 Read로 본다.',
+      '4. 답변 2줄: 무엇을 주인공으로 했는지.',
+    ].filter((x) => x !== '').join('\n');
+    await Promise.all(good.map((c, i) => runTask(roomId, c.who.id, draftText(c, files[i]), { ...common, phase: 'jam', jam: 'draft', model: 'sonnet', effort: 'high', maxTurns: 12, expectFiles: [files[i]], noVisual: true, noCheckpoint: true, shotLimit: 0 })));
+    if (chain.stopped) return { ok: false, text: '', files: [] };
+    const drafts = [];
+    for (let i = 0; i < good.length; i++) {
+      if (!exists(files[i])) continue;
+      const res = await inspectHtml(base, files[i], { mobile: false }).catch(() => null);
+      const pc = res?.shots?.find((x) => x.key === 'PC');
+      if (pc) drafts.push({ ...good[i], file: files[i], shot: pc.rel, sty: styleIssues(res) });
+    }
+    if (drafts.length > 1 && leader) {
+      const r = await ask({
+        tag: 'pick', cwd: base,
+        systemPrompt: buildSystemPrompt(leader, { stageNote: '' }),
+        model: leaderChatModel(), effort: 'medium', tools: ['Read'], maxTurns: 4, readBudget: 20_000,
+        memberId: leader.id, memberName: leader.name,
+        message: [
+          '[시안 고르기 — 편집장으로서 그림을 보고 한 장을 고른다. 사용자에게 묻지 않는다]',
+          `먼저 아래 캡처${refs.length ? '와 참고 그림' : ''}을 Read로 한 번에 연다:`,
+          ...drafts.map((d, i) => `- 시안 ${i + 1} (${callName(d.who)}): ${d.shot}`),
+          ...refs.map((r2) => `- 참고(대표님이 좋아한 시안): ${r2}`), '',
+          '[브리프]', cardBrief(brief), '',
+          ...drafts.map((d, i) => `시안 ${i + 1} 서버 측정: ${d.sty.length ? d.sty.join(' / ') : '흔한 모양 경고 없음'}`), '',
+          '기준: 대표님이 "흔한 AI 디자인"이라고 느끼지 않을까 / 이 제품다운 개성 / 매일 써도 편할까 / 참고 그림 수준인가.',
+          '답 형식(5줄 이내): 첫 줄 "선택: 시안 N" → 이유 2줄 → 만들 때 꼭 고칠 것 1줄 → 다른 시안에서 가져올 것 1줄(있으면).',
+        ].join('\n'),
+      }).catch(() => null);
+      const k = parsePick(String(r?.text || '').replace(/시안\s*(\d)/g, '카드 $1'), drafts.length);
+      chosen = drafts[k - 1];
+      pickWhy = String(r?.text || '').trim().split('\n').slice(0, 5).join('\n');
+      pickedByEye = true;
+    } else if (drafts.length === 1) { chosen = drafts[0]; pickedByEye = true; }
+    if (pickedByEye && chosen) jamThreadNote(roomId, chain.threadId, `첫 화면 시안 ${drafts.length}장 중 고른 것 — ${callName(chosen.who)}: ${chosen.shot}${pickWhy ? `\n\n팀장: ${capText(pickWhy, 500)}` : ''}`);
+  }
   // ② 팀장이 고른다 (도구 없이 한 번) — 스킨 요청이면 고르지 않고 모두 만든다
-  if (!skinMode && good.length > 1 && leader) {
+  if (!skinMode && !pickedByEye && good.length > 1 && leader) {
     const r = await ask({
       tag: 'pick',
       cwd: base,
@@ -2511,11 +2595,14 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
 
   // ③ 만들기 (충분한 예산 + 재료를 처음부터 쥐여 준다)
   const buildPp = Math.min(STUDIO.buildMax, Math.max(STUDIO.buildMin, Math.round(total() * STUDIO.buildShare)));
+  if (chosen?.file && exists(chosen.file)) { try { fs.mkdirSync(path.join(base, OUTPUTS_DIR), { recursive: true }); fs.copyFileSync(path.join(base, chosen.file), path.join(base, finalHtml)); } catch { /* 처음부터 */ } }
   const makeText = [
     '[디자인 — 너 혼자 끝까지 만든다]',
     '[브리프]', brief, '',
     ...(isUI ? [UI_JAM_NOTE, ''] : []),
     chosen ? `[고른 컨셉 — 이 방향으로 만든다. 팀장 의견이 있으면 반영]\n${chosen.text}${pickWhy ? `\n팀장: ${pickWhy}` : ''}\n` : '',
+    chosen?.file && exists(finalHtml) ? `[출발점 — 팀장이 그림을 보고 고른 첫 화면 시안(${chosen.shot})을 ${finalHtml}로 복사해 두었다. 새로 쓰지 말고 이 파일을 열어 키운다: 같은 분위기·주인공을 지키며 완성도·모바일·디테일을 올린다]\n` : '',
+    refsNote(refs),
     ...(skins.length ? [
       `[스킨 시안 — 화면 하나에 스킨 ${skins.length}벌을 모두 만든다. 대표님이 비교해서 고른다]`,
       '- 화면 구조(레이아웃·흐름)는 팀 검토 결론대로 하나로 만든다. 스킨은 그 위에 얹는다.',
@@ -2533,7 +2620,7 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     '1. 브리프에 나온 기존 화면·원본이 있으면 필요한 부분만 본다(큰 파일은 Grep으로 찾아 그 부분만). 기존 브랜드(로고·주색)는 지킨다.',
     `2. 먼저 ${finalHtml} 맨 위 주석에 설계를 적는다: 방향 이름 · 팔레트(HEX) · 글꼴 · 글자 크기 단계 · 간격 단위 · 레이아웃(무엇을 어디에 왜). 그 설계가 "누가 만들어도 나올 평균값"이면 고른 컨셉 쪽으로 다시 고친다.`,
     skins.length ? `3. ${finalHtml} 하나로 완성한다. 화면 구조는 하나, 스킨 ${skins.length}벌은 위 규칙대로. 실제 내용(실제 곡 이름·실제 문구)으로 채우고, 스킨마다 서명 디테일 하나에 힘을 몰아 준다.` : `3. ${finalHtml} 하나로 완성한다. 방향은 고른 컨셉 하나. 실제 내용(실제 곡 이름·실제 문구)으로 채우고, 서명 디테일 하나에 힘을 몰아 준다. 나머지는 조용하게.`,
-    isUI ? '   제품 UI: 핵심 화면 2~3개(메인 + 상세/설정 + 빈 상태 등). 모바일 390px에서 넘치지 않게, 누르는 곳 44px 이상.' : '   웹이면 첫 화면 + 핵심 섹션, PPT·카드뉴스면 전 장면.',
+    isUI ? '   제품 UI: 핵심 화면 1개를 깊게(설정창·빈 화면·오류 화면 같은 상태 화면은 만들지 않는다 — 기능 결함 목록은 검토 보고서로 개발에 넘어간다). 모바일 390px에서 넘치지 않게, 누르는 곳 44px 이상.' : '   웹이면 첫 화면 + 핵심 섹션, PPT·카드뉴스면 전 장면.',
     '   그림·사진·아이콘이 필요하면 재료함의 재료(Canva 이미지 생성·사진 도구·아이콘 세트)를 실제로 쓴다. 이모지를 아이콘 대신 쓰지 않는다.',
     `4. 만든 시안은 캡처하지 않는다 — 저장하면 서버가 PC·모바일로${skins.length ? ' 스킨마다' : ''} 찍고 대비·넘침·잘린 글자를 재서 돌려준다. 직접 캡처는 기존 화면을 볼 때만 ${STUDIO.shotLimit}번까지(그 이상은 막힌다). 원본 큰 파일은 통째로 읽지 않고 Grep으로 필요한 곳만.`,
     '5. 답변 6줄 이내: 방향 이름, 핵심 의도, 브리프의 성공 기준을 어떻게 채웠는지, 스스로 아쉬운 점 1개.',
@@ -2647,6 +2734,205 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     concept: chosen?.text || '',
     usage: { calls: (chain.calls || 0) - before.calls, tokens: (chain.tokens || 0) - before.tokens },
   };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// v1.6 스킨 입히기 — 스킨 요청 + 원본 페이지가 있을 때. 다시 그리지 않고(흔한 모양이 나온다), 그대로 두지도 않는다(바뀐 게 없다).
+// ① 서버: 원본 홈·앱의 색·글꼴 변수 표를 뽑는다 (AI 0)
+// ② 디자이너 4명(Opus, 짧게): 서로 다른 표현 방향으로 스킨 한 벌씩 = 변수 새 값 + 글꼴·질감·서명 디테일 몇 줄 (CSS)
+// ③ 서버: 원본 페이지 복사본에 입혀 실제 홈·앱을 PC·모바일로 찍고, 원본과의 변화량·스킨끼리 차이·대비를 잰다 (AI 0)
+// ④ 한결(Opus): 캡처를 눈으로 보고 스킨마다 판정·고칠 것 → ⑤ 디자이너가 자기 캡처를 보고 한 번 고친다 → ⑥ 서버가 다시 찍어 대표님께
+// 결과: 스킨 CSS 파일(원본 저장소에 바로 넣을 수 있는 data-theme 블록) + 스킨별 캡처 + 안내 문서
+// ═══════════════════════════════════════════════════════════════════════════
+export async function runSkinStudio(roomId, { request, review = '', reviewFile = '', chain }) {
+  const room = db.getRoom(roomId);
+  if (!room) return { ok: false, text: '', files: [] };
+  const base = ensureRoomDir(room);
+  const people = membersById();
+  const leader = people[LEADER_ID];
+  const stamp = reserveJamStamp(roomId, base);
+  const common = { internal: true, noTranscript: true, fresh: true, noSession: true, chain };
+  const total = () => chain.budgetPp || requestBudgetPp();
+  const left = () => total() - chainUsage(chain.id).pp;
+  const originals = (chain.nowRes || []).filter((o) => o.res?.shots?.length);
+  if (!originals.length) return { ok: false, text: '원본 화면이 없어 스킨을 입힐 수 없습니다.', files: [] };
+
+  // ① 변수 표
+  const pages = originals.map((o) => {
+    let tok = { vars: [], all: 0, themes: [], themedVars: [], fonts: [] };
+    try { tok = extractTokens(fs.readFileSync(path.join(base, o.page), 'utf8')); } catch { /* 읽기 실패 */ }
+    const pc = o.res.shots.find((x) => x.key === 'PC');
+    return { ...o, rel: o.page, label: o.key === 'home' ? '홈' : o.key, tok, shot: pc?.rel };
+  });
+  const table = tokenTable(pages);
+  const designersAll = ['designer', 'designer_graphic', 'designer_minimal'].map((id) => people[id]).filter(Boolean);
+  if (!designersAll.length) return { ok: false, text: '스킨을 만들 디자이너가 없습니다.', files: [] };
+  const n = STUDIO.skins;
+  const dirs = pickDirections(n);
+  const skins = dirs.map((d, i) => ({ id: `skin${i + 1}`, dir: d, who: designersAll[i % designersAll.length] }));
+  const joinIds = [...new Set(skins.map((k) => k.who.id))].filter((id) => !room.memberIds.includes(id));
+  if (joinIds.length) { room.memberIds = [...room.memberIds, ...joinIds]; db.setRoomMembers(room.id, room.memberIds); broadcast('rooms', db.listRooms()); }
+  const refs = designRefs(base);
+  jamThreadNote(roomId, chain.threadId, `스킨 입히기: 다시 그리지 않고 실제 화면(${pages.map((p) => p.label).join('·')})에 스킨 ${n}벌을 입혀 봅니다. ① 서버가 색·글꼴 변수 ${pages.reduce((a, p) => a + p.tok.vars.length, 0)}개를 뽑았고 → ② ${skins.map((k) => `${callName(k.who)}(${k.dir.key})`).join(', ')}이(가) 서로 다른 방향으로 한 벌씩 → ③ 서버가 입혀서 찍고 재고 → ④ 한결이 캡처를 보고 판정 → ⑤ 한 번 고치고 → ⑥ 대표님께.`);
+  const taste = (() => { try { return capText(fs.readFileSync(path.join(LIBRARY_DIR, 'design', '사용자_취향.md'), 'utf8'), 1800); } catch { return ''; } })();
+  const calib = (() => { try { const t = fs.readFileSync(path.join(LIBRARY_DIR, 'design', 'frontend-design', 'SKILL.md'), 'utf8'); const a = t.indexOf('For calibration'); const b = t.indexOf('All traits are legitimate'); return a > 0 && b > a ? t.slice(a, b).trim() : ''; } catch { return ''; } })();
+  const looks = pages.filter((p) => p.shot).map((p) => `- 지금 ${p.label}: ${p.shot}`);
+  const rules = (id) => [
+    '[규칙 — 서버가 이 규칙대로 원본에 입혀 찍는다]',
+    `1. 결과는 \`\`\`css 코드 블록 하나. 모든 규칙은 html[data-theme="${id}"] 로 시작한다 (그 밖의 규칙은 서버가 지운다).`,
+    `2. 변수 묶음 html[data-theme="${id}"] { --이름: 값; … } — 위 표에 있는 이름만 쓴다. 페이지마다 이름이 다르면 두 페이지 것을 모두 쓴다. 이미 있는 스킨들이 바꾸는 변수는 빠짐없이.`,
+    '3. 색만 바꾸지 않는다: 맨 위에 Google Fonts @import 한 줄(한글 되는 글꼴, 제목용 성격 있는 것), 바탕 질감(그라디언트·data: SVG 노이즈), 서명 디테일 1~2곳(주 버튼 모양·악보나 대표 그림의 테두리·큰 제목 글자)을 덧씌운다.',
+    '4. 배치는 바꾸지 않는다 (display·position·width·grid를 건드리지 않는다). 숨겨진 것을 보이게 하지 않는다.',
+    '5. 대비: 본문 글자·주 버튼 글자 모두 바탕과 4.5:1 이상. 그림 주소는 data: 또는 Google Fonts만.',
+  ].join('\n');
+  const skinText = (k) => [
+    '[스킨 한 벌 — 지금 화면에 입힐 스킨. 다시 그리지 않는다]',
+    `[사용자 요청]\n${request}`, '',
+    review ? `[팀 검토 결론 — 대비·버튼 문제는 스킨에서도 지킨다]\n${capText(review, 1500)}\n` : '',
+    `[맡은 방향 — 다른 디자이너는 다른 방향이다. 이 방향을 끝까지 밀어붙인다(어중간하면 실패)]\n${k.dir.text}\n`,
+    `[먼저 Read로 한 번에 연다]\n${[...looks, ...refs.map((r) => `- 참고(대표님이 좋아한 시안의 완성도): ${r}`)].join('\n')}\n`,
+    taste ? `[대표님 취향]\n${taste}\n` : '',
+    calib ? `[피할 AI 기본값]\n${calib}\n` : '',
+    '[지금 페이지의 색·글꼴 변수 — 서버가 뽑은 것]', table, '',
+    rules(k.id), '',
+    '[답 형식]', '스킨 이름: 한글 이름 (English)', '한 줄 컨셉: (어떤 장면·공간·물건에서 왔나)', '이유: 색·글꼴을 이렇게 고른 이유 2줄', '```css', '…', '```',
+  ].filter((x) => x !== '').join('\n');
+  const parse = (k, text) => {
+    const t = String(text || '');
+    const name = (t.match(/스킨\s*이름\s*[:：]\s*\**\s*([^\n*]{1,40})/)?.[1] || k.dir.key).trim();
+    const concept = (t.match(/한 줄 컨셉\s*[:：]\s*([^\n]{1,160})/)?.[1] || '').trim();
+    const sc = sanitizeSkinCss(cssFromReply(t), k.id);
+    return { name, concept, ...sc };
+  };
+  const firstJobs = await Promise.all(skins.map((k) => runTask(roomId, k.who.id, skinText(k), { ...common, phase: 'jam', jam: 'skin', model: MAKER_MODEL, effort: 'medium', tools: ['Read'], maxTurns: 4, readBudget: 30_000, noVisual: true, noCheckpoint: true })));
+  if (chain.stopped) return { ok: false, text: '', files: [] };
+  skins.forEach((k, i) => Object.assign(k, parse(k, firstJobs[i]?.text)));
+
+  // ③ 입혀서 찍고 재기
+  const look = async (tag) => {
+    for (const k of skins) {
+      k.shots = []; k.res = {}; k.flags = [];
+      if (!k.css || k.vars < 3) { k.flags.push('CSS를 받지 못함'); continue; }
+      for (const p of pages) {
+        let rel;
+        try { rel = injectSkin(base, p.rel, k.id, k.css); } catch (err) { k.flags.push(`${p.label}에 입히지 못함: ${err.message}`); continue; }
+        const res = await inspectHtml(base, rel, { tag: `${p.key}_${tag}`, outDir: `${WORK_DIR}/shots` }).catch(() => null);
+        if (!res?.shots?.length) { k.flags.push(`${p.label} 캡처 실패`); continue; }
+        k.res[p.key] = res;
+        k.page = k.page || {}; k.page[p.key] = rel;
+        k.shots.push(...res.shots.filter((x) => x.key === 'PC' || x.key === '모바일').map((x) => ({ page: p.label, key: x.key, rel: x.rel })));
+        const ch = changeFromOriginal(p.res, res);
+        const m = res.shots.find((x) => x.key === 'PC')?.metrics;
+        if (m && m.theme !== k.id) k.flags.push(`${p.label}: 스킨이 적용되지 않음(data-theme=${m.theme || '없음'})`);
+        if (ch?.same) k.flags.push(`${p.label}: 원본과 거의 같음(색 차이 ${ch.color}, 글꼴 그대로)`);
+        k.change = k.change || {}; k.change[p.key] = ch;
+        const origLow = p.res.shots.reduce((a, x) => a + (x.metrics?.lowCount || 0), 0);
+        const low = res.shots.reduce((a, x) => a + (x.metrics?.lowCount || 0), 0);
+        if (low > origLow + 2) k.flags.push(`${p.label}: 글자 대비 부족 ${low}곳(원본 ${origLow}곳) — ${visualIssues(res).filter((x) => x.includes('대비')).slice(0, 3).join(' / ')}`);
+      }
+    }
+    // 스킨끼리 차이 (첫 페이지 PC 기준)
+    const key0 = pages[0].key;
+    for (let i = 0; i < skins.length; i++) for (let j = 0; j < i; j++) {
+      const a = paletteOf(skins[i].res?.[key0]), b = paletteOf(skins[j].res?.[key0]);
+      const d = paletteDiff(a, b);
+      if (d && d.max < SKIN_MIN_DIFF) skins[i].flags.push(`${skins[j].name}와 색이 거의 같음(차이 ${d.max})`);
+    }
+  };
+  await look('1차');
+  const lineOf = (k) => `${k.name} (${k.id}, ${k.dir.key}, ${callName(k.who)})${k.concept ? ` — ${k.concept}` : ''}\n  변화량: ${pages.map((p) => `${p.label} ${k.change?.[p.key] ? `색 ${k.change[p.key].color}${k.change[p.key].fontsChanged ? '·글꼴 바뀜' : ''}` : '?'}`).join(' / ')}${k.flags.length ? `\n  ⚠ ${k.flags.join(' / ')}` : ''}`;
+  jamThreadNote(roomId, chain.threadId, `스킨 ${skins.length}벌을 원본에 입혀 찍었습니다 (서버):\n${skins.map(lineOf).join('\n')}`);
+  if (chain.stopped) return { ok: false, text: '', files: [] };
+
+  // ④ 한결이 캡처를 보고 판정
+  let ad = '';
+  const pcShots = (k) => k.shots.filter((x) => x.key === 'PC').map((x) => x.rel).filter((r) => !/_\d\.png$/.test(r));
+  if (leader && left() > 6) {
+    const r = await ask({
+      tag: 'skin_ad', cwd: base,
+      systemPrompt: buildSystemPrompt(leader, { stageNote: '' }),
+      model: leaderChatModel(), effort: 'medium', tools: ['Read'], maxTurns: 4, readBudget: 20_000,
+      memberId: leader.id, memberName: leader.name,
+      message: [
+        '[스킨 판정 — 아트 디렉터로서 캡처를 눈으로 보고 판정한다. 사용자에게 묻지 않는다]',
+        '먼저 아래 그림을 Read로 한 번에 연다:',
+        ...pages.filter((p) => p.shot).map((p) => `- 원본 ${p.label}: ${p.shot}`),
+        ...refs.map((r2) => `- 참고(대표님이 좋아한 시안): ${r2}`),
+        ...skins.flatMap((k) => pcShots(k).map((r2) => `- ${k.id} ${k.name}: ${r2}`)), '',
+        `[사용자 요청]\n${request}\n`,
+        '[서버 측정]', ...skins.map(lineOf), '',
+        calib ? `[흔한 AI 디자인 기본값 — 이렇게 보이면 감점]\n${calib}\n` : '',
+        '기준: 원본보다 분명히 새롭고 예쁜가 / 대표님이 "흔하다·칙칙하다"고 느끼지 않을까 / 스킨마다 개성이 다른가 / 글자가 잘 읽히나.',
+        '답 형식 (스킨마다):',
+        '## skinN — 판정: 좋음|고침|약함',
+        '- 좋은 점 1줄',
+        '- 고칠 것 최대 3개: 어느 변수·요소를 어떤 값·방향으로 (구체적으로)',
+        '마지막 줄: 순위: skinA > skinB > …',
+      ].join('\n'),
+    }).catch(() => null);
+    ad = String(r?.text || '').trim();
+  }
+  const adFor = (id) => { const m = ad.match(new RegExp(`##\\s*${id}\\b[\\s\\S]*?(?=\\n##\\s*skin\\d|\\n순위|$)`)); return m ? m[0].trim() : ''; };
+  const rank = (ad.match(/순위\s*[:：]\s*([^\n]+)/)?.[1] || '').trim();
+
+  // ⑤ 디자이너가 자기 캡처를 보고 한 번 고친다
+  if (left() > 4 && !chain.stopped) {
+    const fixText = (k) => [
+      `[스킨 고치기 — ${k.name} (${k.id}). 서버가 원본에 입혀 찍은 캡처를 Read로 한 번에 연다]`,
+      ...k.shots.filter((x) => !/_\d\.png$/.test(x.rel)).map((x) => `- ${x.page} ${x.key}: ${x.rel}`),
+      ...pages.filter((p) => p.shot).map((p) => `- 비교용 원본 ${p.label}: ${p.shot}`), '',
+      `[맡은 방향]\n${k.dir.text}\n`,
+      k.flags.length ? `[서버가 잰 문제]\n${k.flags.map((x) => `- ${x}`).join('\n')}\n` : '[서버가 잰 문제] 없음\n',
+      adFor(k.id) ? `[한결(아트 디렉터) 판정]\n${adFor(k.id)}\n` : '',
+      `[지금 네 CSS]\n\`\`\`css\n${k.css}\n\`\`\`\n`,
+      '[지금 페이지의 변수 표]', capText(table, 6000), '',
+      rules(k.id), '',
+      '[할 일] 캡처를 보고 판정·문제를 반영해 고친 CSS 전체를 다시 낸다. "약함"이면 방향은 지키되 더 과감하게. 답: 고친 것 2줄 + ```css 전체```.',
+    ].filter((x) => x !== '').join('\n');
+    const fixes = await Promise.all(skins.map((k) => (k.css ? runTask(roomId, k.who.id, fixText(k), { ...common, phase: 'jam', jam: 'skin_fix', model: MAKER_MODEL, effort: 'medium', tools: ['Read'], maxTurns: 4, readBudget: 30_000, noVisual: true, noCheckpoint: true }) : Promise.resolve(null))));
+    skins.forEach((k, i) => {
+      const p2 = parse(k, fixes[i]?.text);
+      if (p2.css && p2.vars >= 3) { k.css = p2.css; k.vars = p2.vars; k.fixNote = String(fixes[i]?.text || '').split('```')[0].split('\n').map((l) => l.trim()).filter((l) => l && !/^(스킨\s*이름|한 줄 컨셉|이유)\s*[:：]/.test(l)).slice(0, 2).join(' '); }
+    });
+    if (chain.stopped) return { ok: false, text: '', files: [] };
+    await look('최종');
+  }
+
+  // ⑥ 결과 파일과 대표님께 보고
+  const safe = (t) => String(t).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 30);
+  const files = [];
+  const guide = [
+    `# 스킨 시안 ${skins.length}벌 — ${new Date().toLocaleDateString('ko-KR')}`, '',
+    `요청: ${request}`, '',
+    '실제 홈·앱 화면에 스킨을 입혀 서버가 찍었습니다. 스킨마다 CSS 파일 하나이고, 모든 규칙이 `html[data-theme="스킨 이름"]`으로 시작해 원본을 건드리지 않습니다.', '',
+    '## 원본 저장소에 넣는 법',
+    '1. 마음에 드는 스킨의 CSS에서 `skinN`을 원하는 영어 이름으로 바꿉니다(예: `smoky`).',
+    '2. 변수 묶음과 덧씌운 규칙을 원본의 스킨 정의가 있는 곳(앱·홈 각각)에 붙입니다. 원본에 스킨 추가 규칙(스킨 목록·주소창 색 등)이 문서로 있으면 그 순서를 따릅니다.',
+    '3. 맨 위 Google Fonts @import는 원본의 글꼴 불러오기 줄에 합칩니다.',
+    reviewFile ? `\n팀 검토 보고서: ${reviewFile}` : null, '',
+    rank ? `한결 순위: ${rank}\n` : null,
+    ...skins.flatMap((k) => {
+      const css = `${OUTPUTS_DIR}/스킨_${stamp}_${k.id}_${safe(k.name)}.css`;
+      if (k.css) { try { fs.mkdirSync(path.join(base, OUTPUTS_DIR), { recursive: true }); fs.writeFileSync(path.join(base, css), `/* ${k.name} — ${k.concept || k.dir.key} (Team AG 스킨 시안, ${callName(k.who)}) */\n${k.css}\n`, 'utf8'); const fi = fileInfo(base, css); if (fi) files.push(fi); } catch { /* 건너뜀 */ } }
+      return [`## ${k.name} (${k.id})`, k.concept ? `- 컨셉: ${k.concept}` : null, `- 방향: ${k.dir.text}`, `- 만든 사람: ${callName(k.who)}`, `- 서버 측정: ${lineOf(k).split('\n').slice(1).map((l) => l.trim()).join(' ')}`, adFor(k.id) ? `- 한결 판정:\n${adFor(k.id).split('\n').slice(1).map((l) => `  ${l}`).join('\n')}` : null, k.fixNote ? `- 고친 것: ${k.fixNote}` : null, `- CSS: ${css}`, `- 캡처: ${k.shots.filter((x) => !/_\d\.png$/.test(x.rel)).map((x) => `${x.page} ${x.key} ${x.rel}`).join(' / ')}`, ''];
+    }),
+  ].filter((x) => x != null).join('\n');
+  const guideRel = `${OUTPUTS_DIR}/스킨_시안_${stamp}.md`;
+  try { fs.writeFileSync(path.join(base, guideRel), guide, 'utf8'); } catch { /* 건너뜀 */ }
+  const shotFiles = skins.flatMap((k) => pcShots(k).map((r2) => fileInfo(base, r2))).filter(Boolean);
+  const out = [fileInfo(base, guideRel), ...shotFiles, ...files].filter(Boolean);
+  const text = [
+    `스킨 시안 ${skins.length}벌을 **실제 홈·앱 화면에 입혀** 찍었습니다. 다시 그린 시안이 아니라 지금 화면 그대로에 색·글꼴·질감만 바꾼 것이라, 마음에 드는 스킨은 CSS 파일을 원본에 바로 넣을 수 있습니다.`,
+    '',
+    ...skins.map((k) => `- **${k.name}** (${k.id}): ${k.concept || k.dir.key}${k.flags.length ? ` — ⚠ ${k.flags.slice(0, 2).join(' / ')}` : ''}`),
+    rank ? `\n한결 순위: ${rank}` : '',
+    '',
+    '마음에 드는 스킨 이름을 말씀해 주시면 그 스킨을 다듬거나, 두 스킨을 섞어 한 벌 더 만들겠습니다. 화면 구조(배치) 개선은 따로 말씀해 주세요 — 첫 화면 시안 3장을 그려 눈으로 고르는 방식으로 진행합니다.',
+    `안내 문서: ${guideRel}`,
+  ].filter((x) => x !== '').join('\n');
+  const msg = db.addMessage({ roomId, authorKind: 'agent', authorId: LEADER_ID, text, files: out, meta: { skins: true } });
+  broadcast('message', msg);
+  return { ok: true, text, files: out };
 }
 
 // 디자인 방식 고르기 (v1.1): 기본은 만드는 1명 + 점검(maker). prefs.designMode='team'이면 예전 방식(함께 만들기 → 실패 시 각자 시안).

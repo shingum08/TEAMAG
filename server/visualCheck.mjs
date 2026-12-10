@@ -64,7 +64,7 @@ const MEASURE = (devW) => `(() => {
   };
   const visible = (el) => { const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return false; const cs = getComputedStyle(el); return cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity) > 0.05; };
   const label = (el) => (el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.classList.length ? '.' + [...el.classList].slice(0, 2).join('.') : ''));
-  const seen = new Set(), low = [], unknown = [], tiny = [], fonts = new Map();
+  const seen = new Set(), low = [], unknown = [], tiny = [], fonts = new Map(), sizes = [];
   const tw = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
   let n, checked = 0;
   while ((n = tw.nextNode()) && checked < 600) {
@@ -74,6 +74,7 @@ const MEASURE = (devW) => `(() => {
     const cs = getComputedStyle(el), size = parseFloat(cs.fontSize), weight = parseInt(cs.fontWeight, 10) || 400;
     const fam = cs.fontFamily.split(',')[0].replace(/["']/g, '').trim(); fonts.set(fam, (fonts.get(fam) || 0) + 1);
     if (size < 12) tiny.push({ text: t.slice(0, 24), size });
+    if (el.getBoundingClientRect().top < innerHeight * 2) sizes.push([size, Math.min(t.length, 200)]);
     const fg0 = parse(cs.color); if (!fg0) continue;
     const bg = bgOf(el); if (!bg) { unknown.push(t.slice(0, 24)); continue; }
     const fg = fg0.a < 1 ? over(fg0, bg) : fg0;
@@ -97,8 +98,30 @@ const MEASURE = (devW) => `(() => {
   let nEl = 0;
   for (const el of document.querySelectorAll('body *')) { if (++nEl > 1500) break; const r = el.getBoundingClientRect(); if (r.width < 4 || r.height < 4 || r.top > VH * 2) continue; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') continue; const w = Math.min(r.width, W), h = Math.min(r.height, VH); addC(parse(cs.backgroundColor), w * h); if (/^(BUTTON|A)$/.test(el.tagName) || el.getAttribute('role') === 'button') addC(parse(cs.backgroundColor), w * h * 3); }
   const totalA = [...area.values()].reduce((x, y) => x + y, 0) || 1;
+  // v1.6 '흔한 모양' 재기: 첫 두 화면 높이 안에서 상자(테두리·그림자 있는 칸) 면적, 그림·사진·질감 면적, 제목/본문 글자 크기 비율
+  const view = W * VH * 2;
+  let boxA = 0, imgA = 0, nBox = 0; const radii = new Map();
+  let nEl2 = 0;
+  for (const el of document.querySelectorAll('body *')) {
+    if (++nEl2 > 2500) break;
+    const r = el.getBoundingClientRect(); if (r.width < 24 || r.height < 24 || r.top > VH * 2 || r.bottom < 0) continue;
+    const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const a = Math.min(r.width, W) * Math.min(r.height, VH * 2 - Math.max(0, r.top));
+    const tag = el.tagName;
+    if (tag === 'IMG' || tag === 'CANVAS' || tag === 'VIDEO' || tag === 'PICTURE' || (tag === 'svg' && r.width > 64 && r.height > 64)) { imgA += a; continue; }
+    if (cs.backgroundImage && cs.backgroundImage !== 'none' && a > W * 40) imgA += a * (cs.backgroundImage.indexOf('url(') >= 0 ? 1 : 0.4);
+    const bw = ['Top', 'Right', 'Bottom', 'Left'].filter((k) => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none').length;
+    const boxed = (bw >= 3 || (cs.boxShadow && cs.boxShadow !== 'none')) && a > W * 30 && a < view * 0.6;
+    if (boxed) { boxA += a; nBox++; const rad = cs.borderTopLeftRadius; radii.set(rad, (radii.get(rad) || 0) + 1); }
+  }
+  sizes.sort((x, y) => x[0] - y[0]);
+  const wsum = sizes.reduce((n, x) => n + x[1], 0);
+  let acc2 = 0, body = 16; for (const [sz, w] of sizes) { acc2 += w; if (acc2 >= wsum / 2) { body = sz; break; } }
+  const fontMax = sizes.length ? sizes[sizes.length - 1][0] : 0;
+  const topRad = [...radii.entries()].sort((x, y) => y[1] - x[1])[0];
+  const style = { fontMax: Math.round(fontMax), fontBody: Math.round(body * 10) / 10, ratio: Math.round((fontMax / (body || 16)) * 10) / 10, boxShare: Math.round((boxA / view) * 100), boxes: nBox, sameRadius: topRad && nBox ? Math.round((topRad[1] / nBox) * 100) : 0, imgShare: Math.round((imgA / view) * 100) };
   const colors = [...area.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([h, a]) => ({ hex: h, share: Math.round((a / totalA) * 1000) / 10 }));
-  return { width: W, theme: doc.getAttribute('data-theme') || '', colors, height: doc.scrollHeight, checked, low: low.slice(0, 12), lowCount: low.length, unknownBg: unknown.length, hscroll, scrollWidth: doc.scrollWidth, outside, cut, smallTap: smallTap.slice(0, 10), smallTapCount: smallTap.length, broken, tiny: tiny.length, fonts: [...fonts.entries()].sort((a, b) => b[1] - a[1]).map((f) => f[0]) };
+  return { width: W, theme: doc.getAttribute('data-theme') || '', colors, style, height: doc.scrollHeight, checked, low: low.slice(0, 12), lowCount: low.length, unknownBg: unknown.length, hscroll, scrollWidth: doc.scrollWidth, outside, cut, smallTap: smallTap.slice(0, 10), smallTapCount: smallTap.length, broken, tiny: tiny.length, fonts: [...fonts.entries()].sort((a, b) => b[1] - a[1]).map((f) => f[0]) };
 })()`;
 
 // 아주 작은 CDP 클라이언트 (Node 22+ 의 WebSocket)
@@ -241,6 +264,31 @@ export function paletteDiff(p, q) {
   return { bg, accent: ac, max: Math.max(bg, ac) };
 }
 export const SKIN_MIN_DIFF = 12; // 이보다 가까우면 '거의 같은 스킨'
+
+// v1.6 '흔한 모양' 경고 (PC 캡처 기준, AI 0) — 디자인 만들기에만 쓴다 (검토·스킨에는 쓰지 않는다)
+export function styleIssues(res) {
+  const st = (res?.shots || []).find((s) => s.key === 'PC' && s.metrics?.style)?.metrics.style;
+  if (!st) return [];
+  const out = [];
+  if (st.ratio < 2 || (st.ratio < 2.5 && st.imgShare < 8)) out.push(`주인공이 약하다: 가장 큰 글자 ${st.fontMax}px가 본문(${st.fontBody}px)의 ${st.ratio}배뿐 — 첫 화면에 3배 이상 큰 제목·숫자·그림 하나를 둔다`);
+  if (st.boxShare >= 45 && st.sameRadius >= 60) out.push(`화면의 ${st.boxShare}%가 같은 모양 상자(테두리·그림자, 같은 모서리 ${st.sameRadius}%) — 흔한 관리 화면 모양. 상자를 줄이고 색면·여백·선으로 묶는다`);
+  if (st.imgShare < 5) out.push(`그림·사진·질감이 거의 없다(${st.imgShare}%) — 재료함(사진·일러스트·질감·Canva 이미지)으로 분위기를 만드는 큰 그림 하나를 넣는다`);
+  return out;
+}
+
+// v1.6 원본과 얼마나 달라졌나: 화면 색 면적 분포의 차이(원본 색마다 가장 가까운 새 색과의 거리, 면적 가중) + 글꼴이 바뀌었나
+export function changeFromOriginal(before, after) {
+  const mb = (before?.shots || []).find((s) => s.key === 'PC' && s.metrics?.colors)?.metrics;
+  const ma = (after?.shots || []).find((s) => s.key === 'PC' && s.metrics?.colors)?.metrics;
+  if (!mb || !ma) return null;
+  const big = (cs) => { const b = cs.filter((c) => c.share >= 1); return b.length ? b : cs.slice(0, 1); }; // 작은 점(스킨 고르기 동그라미 등)은 빼고 면적 1% 이상만
+  const B = big(mb.colors), A = big(ma.colors);
+  const near = (h, list) => Math.min(...list.map((c) => colorDist(h, c.hex) ?? 100));
+  const side = (P, Q) => { const tot = P.reduce((n, c) => n + c.share, 0) || 1; return P.reduce((n, c) => n + near(c.hex, Q) * c.share, 0) / tot; };
+  const color = Math.round(((side(B, A) + side(A, B)) / 2) * 10) / 10;
+  const fontsChanged = (mb.fonts?.[0] || '') !== (ma.fonts?.[0] || '');
+  return { color, fontsChanged, same: color < 8 && !fontsChanged };
+}
 
 // 수치 → 고칠 목록 (사람이 읽는 한국어 줄)
 export function visualIssues(res) {

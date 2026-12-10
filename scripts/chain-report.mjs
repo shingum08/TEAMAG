@@ -11,7 +11,7 @@ const N = Math.max(1, Number(process.argv[2]) || 3);
 const STAGE = {
   review_plan: '검토 계획(팀장)', review: '분야별 검토', review_fix: '검토 보완', review_final: '검토 정리(팀장)', explore: '탐색원',
   card: '컨셉·스킨 카드', pick: '카드 고르기(팀장)', make: '만들기', fix: '서버 캡처 보고 고치기', critique: '점검', merge: '마지막 다듬기',
-  revise: '품질 보완', finish: '마무리', delegated: '맡은 일', resume: '팀장 마무리',
+  skin: '스킨 한 벌 만들기', skin_ad: '스킨 판정(한결)', skin_fix: '스킨 고치기', draft: '첫 화면 시안', revise: '품질 보완', finish: '마무리', delegated: '맡은 일', resume: '팀장 마무리',
 };
 const nameOf = (tag) => { const [t, seg] = String(tag || '').split('·'); return `${STAGE[t] || t || '(이름 없음 — v1.5.1 이전 기록)'}${seg ? ` ${seg.replace('seg', '')}구간` : ''}`; };
 

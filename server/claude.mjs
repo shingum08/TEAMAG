@@ -458,7 +458,8 @@ export async function ask({
       chainId: meterCtx.getStore()?.chainId || null,
       rateLimit,
     });
-    addUsage(meterCtx.getStore()?.chainId, { member: memberName || memberId || '?', model: reply.model, processed: meter.processed, usage: reply.usage, turns: meter.turns, maxCtx: meter.maxCtx, firstCtx: meter.firstCtx, checkpoints: meter.checkpoint ? 1 : 0 });
+    const fiveU = rateLimit?.unifiedWindows?.five_hour?.utilization ?? (rateLimit?.rateLimitType === 'five_hour' ? rateLimit?.utilization : null);
+    addUsage(meterCtx.getStore()?.chainId, { member: memberName || memberId || '?', model: reply.model, processed: meter.processed, usage: reply.usage, turns: meter.turns, maxCtx: meter.maxCtx, firstCtx: meter.firstCtx, checkpoints: meter.checkpoint ? 1 : 0, five: typeof fiveU === 'number' ? (fiveU <= 1 ? fiveU * 100 : fiveU) : null });
     return reply;
   } catch (err) {
     const aborted = abortController.signal.aborted;
