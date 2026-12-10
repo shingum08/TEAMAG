@@ -85,9 +85,11 @@ export function sanitizeSkinCss(css, id) {
     }
     return `${fixSel(sel)} {${cleanBody(body)}}`;
   }).filter(Boolean);
-  let stmts = walk(splitTop(String(css || '')));
+  // 주석을 먼저 지운다 (규칙 앞의 설명 주석이 선택자에 붙어 변수 묶음·서명 디테일이 통째로 빠지던 문제 — 12/10 14:02 스킨 4벌 중 2벌)
+  const bare = String(css || '').replace(/\/\*[\s\S]*?\*\//g, '');
+  let stmts = walk(splitTop(bare));
   // 이 스킨 이름 없이 쓴 keyframes 이름 참조를 맞춘다
-  const kf = [...String(css).matchAll(/@keyframes\s+([\w-]+)/gi)].map((m) => m[1]).filter((n) => !n.startsWith(`${id}-`));
+  const kf = [...bare.matchAll(/@keyframes\s+([\w-]+)/gi)].map((m) => m[1]).filter((n) => !n.startsWith(`${id}-`));
   if (kf.length) stmts = stmts.map((s) => (s.startsWith('@keyframes') ? s : kf.reduce((acc, n) => acc.replace(new RegExp(`(animation(?:-name)?\\s*:[^;{}]*)\\b${n}\\b`, 'g'), `$1${id}-${n}`), s)));
   const imports = stmts.filter((s) => s.startsWith('@import'));
   const rest = stmts.filter((s) => !s.startsWith('@import'));

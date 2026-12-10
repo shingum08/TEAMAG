@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import http from 'node:http';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 export const VIEWPORTS = [
@@ -146,7 +147,7 @@ function cdp(wsUrl) {
 
 async function launch(browser) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'teamag-look-'));
-  const args = ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'];
+  const args = ['--headless=new', '--lang=ko-KR', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'];
   if (process.platform === 'linux') args.unshift('--no-sandbox');
   const proc = spawn(browser, args, { stdio: 'ignore' });
   const portFile = path.join(profile, 'DevToolsActivePort');
@@ -165,11 +166,26 @@ async function shootOne(port, url, vp, outPng) {
   try {
     await c.send('Page.enable');
     await c.send('Emulation.setDeviceMetricsOverride', { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: Boolean(vp.mobile) });
+    // v1.6.1 한국어 화면으로 연다 (기본이 영어라 다국어 앱이 영어로 찍히던 문제)
+    await c.send('Emulation.setLocaleOverride', { locale: 'ko-KR' }).catch(() => null);
+    await c.send('Network.enable').catch(() => null);
+    await c.send('Network.setUserAgentOverride', { userAgent: (await c.send('Browser.getVersion').catch(() => ({})))?.userAgent?.replace('HeadlessChrome', 'Chrome') || 'Mozilla/5.0 Chrome', acceptLanguage: 'ko-KR,ko;q=0.9' }).catch(() => null);
     const loaded = c.once('Page.loadEventFired', 15000);
     await c.send('Page.navigate', { url });
     await loaded;
     await c.send('Runtime.evaluate', { expression: 'document.fonts && document.fonts.ready.then(()=>1)', awaitPromise: true, timeout: 5000 }).catch(() => null);
     await sleep(700); // 시작 움직임이 끝날 시간
+    // v1.6.1 화면 전체를 덮는 인트로·안내창이 있으면 건너뛰기·닫기를 눌러 본문을 찍는다 (홈 캡처가 인트로만 찍히던 문제)
+    const cover = await c.send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+      const W = innerWidth, H = innerHeight;
+      const big = [...document.querySelectorAll('body *')].filter((e) => { const cs = getComputedStyle(e); if (!/fixed|absolute/.test(cs.position) || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) return false; const r = e.getBoundingClientRect(); return r.width >= W * 0.9 && r.height >= H * 0.85; });
+      if (!big.length) return 0;
+      const re = /건너뛰기|skip|닫기|close|시작하기|입장|enter|확인|got it|×|✕/i;
+      for (const o of big) { const b = [...o.querySelectorAll('button,a,[role=button]')].find((x) => re.test((x.textContent || '') + ' ' + (x.getAttribute('aria-label') || ''))); if (b) { b.click(); return 2; } }
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return 1;
+    })()` }).catch(() => null);
+    if (cover?.result?.value) await sleep(cover.result.value === 2 ? 1500 : 2500);
     const ev = await c.send('Runtime.evaluate', { expression: MEASURE(vp.width), returnByValue: true });
     const metrics = ev?.result?.value || null;
     const full = Math.max(vp.height, metrics?.height || vp.height);
@@ -192,6 +208,25 @@ async function shootOne(port, url, vp, outPng) {
   }
 }
 
+// v1.6.1 방 폴더를 이 PC 안에서만(127.0.0.1) 잠깐 웹으로 열어 찍는다 — file:// 로 열면 "app/" 같은 폴더 주소가
+// 파일 목록으로 보이고(홈의 앱 미리보기가 'Index of'로 찍히던 문제), 상대 주소 요청이 막힌다. 찍고 나면 바로 닫는다.
+const MIME = { '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml' };
+function serveDir(root) {
+  const rootAbs = path.resolve(root);
+  const srv = http.createServer((req, res) => {
+    try {
+      let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+      let abs = path.resolve(rootAbs, `.${p}`);
+      if (abs !== rootAbs && !abs.startsWith(rootAbs + path.sep)) { res.writeHead(403); return res.end(); }
+      if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) abs = path.join(abs, 'index.html');
+      if (!fs.existsSync(abs)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'content-type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream' });
+      fs.createReadStream(abs).pipe(res);
+    } catch { res.writeHead(500); res.end(); }
+  });
+  return new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(0, '127.0.0.1', () => resolve({ port: srv.address().port, close: () => srv.close() })); });
+}
+
 // HTML 파일(방 폴더 기준 경로) 하나를 PC·모바일로 찍고 잰다.
 // 돌려주는 값: { ok, shots: [{key, rel, metrics}], error }
 export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '', query = '', mobile = true } = {}) {
@@ -204,12 +239,14 @@ export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '', 
   const views = VIEWPORTS.filter((vp) => mobile || !vp.mobile);
   const shots = [];
   if (typeof WebSocket === 'function') {
-    let b;
+    let b, web;
     try {
       b = await launch(browser);
+      web = await serveDir(base).catch(() => null);
+      const httpUrl = web ? `http://127.0.0.1:${web.port}/${rel.split(path.sep).join('/').split('/').map(encodeURIComponent).join('/')}${query ? (query.startsWith('?') ? query : `?${query}`) : ''}` : url;
       for (const vp of views) {
         const out = `${outDir}/${stem}_${vp.key}.png`;
-        const r = await shootOne(b.port, url, vp, path.join(base, out));
+        const r = await shootOne(b.port, httpUrl, vp, path.join(base, out));
         shots.push({ key: vp.key, width: vp.width, rel: out, metrics: r.metrics, slices: r.slices.map((f) => path.relative(base, f).split(path.sep).join('/')), cut: r.cut });
       }
       return { ok: true, shots };
@@ -217,6 +254,7 @@ export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '', 
       console.warn('[화면 점검] DevTools 방식 실패 → 캡처만:', err.message);
     } finally {
       b?.cleanup();
+      web?.close();
     }
   }
   // 예비: 예전 캡처 스크립트(수치 없음)
