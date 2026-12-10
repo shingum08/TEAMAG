@@ -2386,6 +2386,63 @@ export function designRefs(base, max = 2) {
 }
 const refsNote = (refs) => (refs.length ? `[참고 그림 — 대표님이 좋아한 시안. 이 수준의 완성도·개성이 기준이다(내용을 베끼지는 않는다). 먼저 Read로 연다]\n${refs.map((r) => `- ${r}`).join('\n')}\n` : '');
 
+// v1.6.2 CanAG(디자인 뼈대·분위기 카드 창고, https://github.com/shingum08/CanAG) — 패키지로 불러 쓰기만 한다(카드 JSON을 복사하지 않는다).
+// 뼈대 3장 × 분위기 3장을 짝지어 컨셉 카드 A·B·C에 하나씩 쥐여 준다. 결과물에는 creditLines()로 출처를 꼭 붙인다. AI 사용 0.
+let canagMod;
+export async function loadCanag() {
+  if (canagMod !== undefined) return canagMod;
+  try {
+    const [sk, mo, cr] = await Promise.all([import('canag/src/skeleton.mjs'), import('canag/src/mood.mjs'), import('canag/src/credits.mjs')]);
+    canagMod = { ...sk, ...mo, ...cr };
+  } catch (err) { console.warn('[CanAG] 불러오지 못함 — 뼈대·분위기 카드 없이 진행:', err.message); canagMod = null; }
+  return canagMod;
+}
+const canagKind = (brief, isUI) => (isUI ? 'app' : /PPT|슬라이드|발표\s*자료|프레젠테이션/i.test(brief) ? 'slide' : /포스터|카드\s*뉴스|배너|전단|썸네일|초대장/.test(brief) ? 'poster' : 'home');
+// n장의 출발점(뼈대+분위기 짝). 실패하면 빈 배열
+export async function canagStarters({ brief, isUI, n, seed, skeleton = true }) {
+  if (getPrefs().canag === false) return [];
+  const C = await loadCanag();
+  if (!C) return [];
+  try {
+    const skeletons = skeleton ? C.pickSkeletons({ kind: canagKind(brief, isUI), n, seed }) : [];
+    // 분위기: 요청 글의 낱말(네온·힙합·카페…)에 맞는 카테고리는 한 장만, 나머지는 카테고리를 섞는다
+    // (검토 글·팀원 이름에 섞인 낱말로 세 장이 모두 한 카테고리가 되던 것을 막는다 — 사용자 요청 줄만 본다)
+    const req = String(brief || '').match(/^사용자 요청:\s*(.+)$/m)?.[1] || String(brief || '').slice(0, 600);
+    const hit = C.categoriesForBrief(req).length ? C.pickMoods({ n: 1, seed, brief: req }) : [];
+    const mixed = C.pickMoods({ n: n + 3, seed: `${seed}-mix` });
+    const moods = [];
+    for (const m of [...hit, ...mixed]) { if (moods.length >= n) break; if (!moods.some((o) => o.fonts?.display?.family === m.fonts?.display?.family || (o.category || 'classic') === (m.category || 'classic'))) moods.push(m); }
+    for (const m of mixed) if (moods.length < n && !moods.includes(m)) moods.push(m);
+    return Array.from({ length: n }, (_, i) => {
+      const L = 'ABCDEFG'[i];
+      const sk = skeletons[i] || null, mo = moods[i] || null;
+      const text = [sk ? C.skeletonToPrompt(sk, L) : '', mo ? C.moodToPrompt(mo, L) : ''].filter(Boolean).join('\n\n');
+      return text ? { label: L, skeleton: sk, mood: mo, text, credits: C.creditLines({ skeletons: sk ? [sk] : [], moods: mo ? [mo] : [] }) } : null;
+    }).filter(Boolean);
+  } catch (err) { console.warn('[CanAG] 카드 고르기 실패:', err.message); return []; }
+}
+const CANAG_NOTE = '뼈대의 배치·비율에서 출발하고, 분위기 카드의 색·글꼴·효과를 입힌다. 원본 템플릿의 글·그림·로고는 쓰지 않는다. 흔한 글꼴(Poppins·Inter 등) 대신 카드의 글꼴을 쓴다.';
+function writeCredits(base, rel, lines, what) {
+  if (!lines?.length) return null;
+  try {
+    fs.mkdirSync(path.dirname(path.join(base, rel)), { recursive: true });
+    fs.writeFileSync(path.join(base, rel), [`# 출처 표기 — ${what}`, '', '이 결과물은 CanAG 디자인 카드(뼈대·분위기)에서 출발했습니다. 아래 표기를 결과물의 바닥글이나 함께 주는 문서에 남겨 주세요 (CC BY는 표기가 의무입니다).', '', ...lines.map((l) => `- ${l}`), ''].join('\n'), 'utf8');
+    return rel;
+  } catch { return null; }
+}
+// HTML 시안 맨 끝에 출처 주석을 붙인다 (보이는 바닥글은 디자이너가 넣고, 서버는 빠지지 않게 주석으로 한 번 더)
+function stampCreditsInHtml(base, rel, lines) {
+  if (!lines?.length) return;
+  try {
+    const abs = path.join(base, rel);
+    let html = fs.readFileSync(abs, 'utf8');
+    if (html.includes('<!-- 출처 (CanAG)')) return;
+    const block = `\n<!-- 출처 (CanAG)\n${lines.map((l) => `  ${l.replace(/--/g, '—')}`).join('\n')}\n-->\n`;
+    html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${block}</body>`) : html + block;
+    fs.writeFileSync(abs, html, 'utf8');
+  } catch { /* 건너뜀 */ }
+}
+
 const STUDIO = { cards: 3, buildShare: 0.35, buildMin: 10, buildMax: 22, fixPp: 4, fixRounds: 2, shotLimit: 2, skins: 4 }; // 만들기 몫 상한 22%p: 1:1 추정(약 30%p 전체)의 1.3배 안에 들도록
 function designMaterials(kind, { full = true } = {}) { // full=false: 컨셉 카드용 (짧게)
   const rd = (f, n) => { try { return capText(fs.readFileSync(path.join(LIBRARY_DIR, 'design', f), 'utf8').trim(), n); } catch { return ''; } };
@@ -2455,10 +2512,11 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
   jamThreadNote(roomId, chain.threadId, wantsSkins(brief) && getPrefs().skinStudio !== false
     ? `디자인 스튜디오(스킨 시안): ① ${cardMakers.map(callName).join(', ')}이(가) 서로 다른 스킨 한 벌씩 제안 → 서버가 색 차이를 재서 너무 비슷하면 다시 → ② ${callName(maker)}이(가) 화면 하나에 스킨 ${cardMakers.length}벌을 모두 만들고 → ③ 서버가 스킨마다 PC·모바일을 찍어 재고 → ④ 고치기 → ⑤ 점검 → ⑥ 마지막 다듬기. 고르는 건 대표님이 합니다.`
     : `디자인 스튜디오: ① ${cardMakers.map(callName).join(', ')}이(가) 서로 다른 시드로 컨셉 카드를 만들고 → ② 팀장이 고르고 → ③ ${callName(maker)}이(가) 끝까지 만든 뒤 → ④ 서버 캡처를 보고 최대 ${STUDIO.fixRounds}번 고치고 → ⑤ 점검 → ⑥ 마지막 다듬기.`);
-  const cardText = (seed) => [
+  const cardText = (seed, starter = null) => [
     '[컨셉 카드 — 도구 없이, 글과 와이어로만. 시안은 아직 만들지 않는다]',
     '[브리프]', cardBrief(brief), '',
     seed, '',
+    starter ? `[출발점 — CanAG 디자인 카드 ${starter.label}: 실제 템플릿에서 잰 뼈대 + 분위기. ${CANAG_NOTE}]\n${starter.text}\n` : '',
     cardMaterials ? `[참고 재료]\n${capText(cardMaterials, 6500)}\n` : '',
     '[쓸 것 — 이 형식 그대로, 25줄 이내]',
     '방향 이름:',
@@ -2488,10 +2546,13 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     '서명 디테일 1곳: (이 스킨에서만 달라지는 것 — 예: 재생 버튼 모양, 재생 중 마디 표시, 악보 종이)',
     '피하는 기본값: (AI티 피하기 목록 중 2개)',
   ].filter((x) => x !== '').join('\n');
-  const cardJob = (d, extra) => runTask(roomId, d.id, skinMode ? skinCardText(conceptSeedNote(isUI ? 'ui' : 'promo'), extra) : cardText(conceptSeedNote(isUI ? 'ui' : 'promo')), { ...common, phase: 'jam', jam: 'card', model: 'sonnet', effort: 'medium', noTools: true, maxTurns: 2, noVisual: true });
-  const cards = await Promise.all(cardMakers.map((d) => cardJob(d, '')));
+  // v1.6.2 CanAG 뼈대×분위기 짝을 카드 A·B·C에 하나씩 (스킨 카드에는 분위기만 — 배치는 그대로라서)
+  const starters = await canagStarters({ brief, isUI, n: cardMakers.length, seed: chain.id, skeleton: !skinMode });
+  if (starters.length) jamThreadNote(roomId, chain.threadId, `CanAG 디자인 카드 ${starters.length}쌍을 카드마다 출발점으로 줍니다: ${starters.map((st) => `${st.label} = ${st.skeleton ? `뼈대 ${st.skeleton.source.site} "${st.skeleton.source.name}"` : ''}${st.skeleton && st.mood ? ' × ' : ''}${st.mood ? `분위기 "${st.mood.name}"` : ''}`).join(' / ')}`);
+  const cardJob = (d, extra, st) => runTask(roomId, d.id, skinMode ? skinCardText(conceptSeedNote(isUI ? 'ui' : 'promo'), `${st ? `[출발점 — CanAG 분위기 카드 ${st.label}. 색·글꼴·효과를 여기서 출발한다]\n${st.text}\n` : ''}${extra}`) : cardText(conceptSeedNote(isUI ? 'ui' : 'promo'), st || null), { ...common, phase: 'jam', jam: 'card', model: 'sonnet', effort: 'medium', noTools: true, maxTurns: 2, noVisual: true });
+  const cards = await Promise.all(cardMakers.map((d, i) => cardJob(d, '', starters[i] || null)));
   if (chain.stopped) return { ok: false, text: '', files: [] };
-  let good = cards.map((c, i) => ({ who: cardMakers[i], text: String(c.text || '').trim() })).filter((c) => c.text.length > 80);
+  let good = cards.map((c, i) => ({ who: cardMakers[i], text: String(c.text || '').trim(), starter: starters[i] || null })).filter((c) => c.text.length > 80);
   // v1.5.1 스킨 다양성 (서버, AI 0): 지금 화면이나 앞선 카드와 바탕·포인트가 거의 같으면 그 카드만 한 번 다시 받는다
   if (skinMode && good.length > 1) {
     const check = () => {
@@ -2508,7 +2569,7 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     if (redo.length) {
       jamThreadNote(roomId, chain.threadId, `스킨 색 점검(서버): ${redo.map((x) => `${cardName(good[x.i].text, x.i)} — ${x.pal ? `${x.near.o.name}와 색 차이 ${x.near.d.max} (기준 ${SKIN_MIN_DIFF} 이상)` : '팔레트 HEX를 읽지 못함'}`).join(' / ')} → 그 카드만 다시 받습니다.`);
       const used = first.filter((x) => !x.close && x.pal).map((x) => `${cardName(good[x.i].text, x.i)}: 바탕 ${x.pal.bg} / 포인트 ${x.pal.accent || '?'}`);
-      const again = await Promise.all(redo.map((x) => cardJob(good[x.i].who, `[다시 — 서버가 잰 결과 앞의 안과 너무 비슷하다. 이미 쓰인 색과 다른 계열(밝기·색상 모두)로]\n${[...nowPals.map((p) => `${p.name}: 바탕 ${p.bg} / 포인트 ${p.accent || '?'}`), ...used].map((l) => `- ${l}`).join('\n')}\n`)));
+      const again = await Promise.all(redo.map((x) => cardJob(good[x.i].who, `[다시 — 서버가 잰 결과 앞의 안과 너무 비슷하다. 이미 쓰인 색과 다른 계열(밝기·색상 모두)로]\n${[...nowPals.map((p) => `${p.name}: 바탕 ${p.bg} / 포인트 ${p.accent || '?'}`), ...used].map((l) => `- ${l}`).join('\n')}\n`, good[x.i].starter)));
       redo.forEach((x, k) => { const t = String(again[k]?.text || '').trim(); if (t.length > 80) good[x.i] = { ...good[x.i], text: t }; });
       if (chain.stopped) return { ok: false, text: '', files: [] };
     }
@@ -2616,6 +2677,8 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
       '',
     ] : []),
     materials ? `[서버가 넣어 준 재료 — 따로 찾아 읽지 않아도 된다]\n${materials}\n` : '',
+    chosen?.starter ? `[고른 카드의 출발점 — CanAG 뼈대·분위기 카드 ${chosen.starter.label}. ${CANAG_NOTE}]\n${chosen.starter.text}\n` : '',
+    ...(() => { const cl = [...new Set([...(chosen?.starter?.credits || []), ...skins.flatMap((k) => k.starter?.credits || [])])]; return cl.length ? [`[출처 표기 — CanAG 카드에서 출발했으므로 바닥글에 작은 글씨로 꼭 넣는다 (CC BY는 의무)]\n${cl.map((l) => `- ${l}`).join('\n')}\n`] : []; })(),
     '[할 일]',
     '1. 브리프에 나온 기존 화면·원본이 있으면 필요한 부분만 본다(큰 파일은 Grep으로 찾아 그 부분만). 기존 브랜드(로고·주색)는 지킨다.',
     `2. 먼저 ${finalHtml} 맨 위 주석에 설계를 적는다: 방향 이름 · 팔레트(HEX) · 글꼴 · 글자 크기 단계 · 간격 단위 · 레이아웃(무엇을 어디에 왜). 그 설계가 "누가 만들어도 나올 평균값"이면 고른 컨셉 쪽으로 다시 고친다.`,
@@ -2699,6 +2762,10 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
   ].join('\n');
   let releaseReport = () => {};
   if (skins.length) chain.reportWait = new Promise((r) => { releaseReport = r; });
+  // v1.6.2 CanAG 출처: 함께 주는 문서 + 시안 HTML 주석 (보이는 바닥글은 디자이너가 넣는다)
+  const credits = [...new Set([...(chosen?.starter?.credits || []), ...skins.flatMap((k) => k.starter?.credits || [])])];
+  const creditRel = writeCredits(base, `${OUTPUTS_DIR}/출처_${stamp}.md`, credits, `최종_디자인_${stamp}.html`);
+  if (credits.length) stampCreditsInHtml(base, finalHtml, credits);
   const fin = await runTask(roomId, maker.id, finalText, {
     ...common,
     internal: finalInternal,
@@ -2707,14 +2774,15 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     model: MAKER_MODEL,
     effort: 'medium',
     maxTurns: 14,
-    expectFiles: [finalHtml],
+    expectFiles: [finalHtml, ...(creditRel ? [creditRel] : [])],
     noVisualFix: true,
     noCheckpoint: true, // v1.5.1 CSS 몇 줄 고치는 데 3구간으로 쪼개져 매번 다시 읽던 문제 (11.1%p)
     shotLimit: 0,
     guaranteePp: FINAL_GUARANTEE_PP,
     minPp: FINAL_GUARANTEE_PP,
   });
-  const files = [fileInfo(base, finalHtml)].filter(Boolean);
+  if (credits.length) stampCreditsInHtml(base, finalHtml, credits); // 다듬기에서 지워졌을 때를 대비해 한 번 더
+  const files = [fileInfo(base, finalHtml), ...(creditRel ? [fileInfo(base, creditRel)] : [])].filter(Boolean);
   if (skins.length && getPrefs().visualCheck !== false && !chain.stopped && exists(finalHtml)) {
     const last = await lookSkins('최종').catch(() => null);
     if (last) {
@@ -2770,6 +2838,19 @@ export async function runSkinStudio(roomId, { request, review = '', reviewFile =
   const n = STUDIO.skins;
   const dirs = pickDirections(n);
   const skins = dirs.map((d, i) => ({ id: `skin${i + 1}`, dir: d, who: designersAll[i % designersAll.length] }));
+  // v1.6.2 CanAG 분위기 카드: 방향의 밝기에 맞는 분위기 한 장씩 (실제 작품·스타일에서 뽑은 색·글꼴 짝) — 배치는 원본 그대로라 뼈대 카드는 쓰지 않는다
+  const C = getPrefs().canag === false ? null : await loadCanag();
+  if (C) {
+    for (const k of skins) {
+      try {
+        const tone = /dark|neon/.test(k.dir.key) ? 'dark' : /light|vintage/.test(k.dir.key) ? 'light' : undefined;
+        const taken = skins.map((x) => x.mood).filter(Boolean);
+        const cands = C.pickMoods({ n: 6, seed: `${chain.id}-${k.id}`, tone }); // 카테고리를 섞어서 (요청 글의 '네온' 같은 낱말에 모두 끌려가지 않게)
+        k.mood = cands.find((m) => !taken.some((t) => t.fonts?.display?.family === m.fonts?.display?.family || (t.category || 'classic') === (m.category || 'classic'))) || cands.find((m) => !taken.includes(m)) || null;
+        if (k.mood) { k.moodText = C.moodToPrompt(k.mood, k.id.replace('skin', '')); k.credits = C.creditLines({ moods: [k.mood] }); }
+      } catch { /* 분위기 카드 없이 */ }
+    }
+  }
   const joinIds = [...new Set(skins.map((k) => k.who.id))].filter((id) => !room.memberIds.includes(id));
   if (joinIds.length) { room.memberIds = [...room.memberIds, ...joinIds]; db.setRoomMembers(room.id, room.memberIds); broadcast('rooms', db.listRooms()); }
   const refs = designRefs(base);
@@ -2790,6 +2871,7 @@ export async function runSkinStudio(roomId, { request, review = '', reviewFile =
     `[사용자 요청]\n${request}`, '',
     review ? `[팀 검토 결론 — 대비·버튼 문제는 스킨에서도 지킨다]\n${capText(review, 1500)}\n` : '',
     `[맡은 방향 — 다른 디자이너는 다른 방향이다. 이 방향을 끝까지 밀어붙인다(어중간하면 실패)]\n${k.dir.text}\n`,
+    k.moodText ? `[출발점 — CanAG 분위기 카드: 실제 작품·스타일에서 뽑은 색·글꼴 짝. 방향에 맞게 이 색·글꼴·효과에서 출발한다(그대로 베끼지 않아도 된다). 흔한 글꼴 대신 카드의 글꼴을 쓴다]\n${k.moodText}\n` : '',
     `[먼저 Read로 한 번에 연다]\n${[...looks, ...refs.map((r) => `- 참고(대표님이 좋아한 시안의 완성도): ${r}`)].join('\n')}\n`,
     taste ? `[대표님 취향]\n${taste}\n` : '',
     calib ? `[피할 AI 기본값]\n${calib}\n` : '',
@@ -2913,8 +2995,8 @@ export async function runSkinStudio(roomId, { request, review = '', reviewFile =
     rank ? `한결 순위: ${rank}\n` : null,
     ...skins.flatMap((k) => {
       const css = `${OUTPUTS_DIR}/스킨_${stamp}_${k.id}_${safe(k.name)}.css`;
-      if (k.css) { try { fs.mkdirSync(path.join(base, OUTPUTS_DIR), { recursive: true }); fs.writeFileSync(path.join(base, css), `/* ${k.name} — ${k.concept || k.dir.key} (Team AG 스킨 시안, ${callName(k.who)}) */\n${k.css}\n`, 'utf8'); const fi = fileInfo(base, css); if (fi) files.push(fi); } catch { /* 건너뜀 */ } }
-      return [`## ${k.name} (${k.id})`, k.concept ? `- 컨셉: ${k.concept}` : null, `- 방향: ${k.dir.text}`, `- 만든 사람: ${callName(k.who)}`, `- 서버 측정: ${lineOf(k).split('\n').slice(1).map((l) => l.trim()).join(' ')}`, adFor(k.id) ? `- 한결 판정:\n${adFor(k.id).split('\n').slice(1).map((l) => `  ${l}`).join('\n')}` : null, k.fixNote ? `- 고친 것: ${k.fixNote}` : null, `- CSS: ${css}`, `- 캡처: ${k.shots.filter((x) => !/_\d\.png$/.test(x.rel)).map((x) => `${x.page} ${x.key} ${x.rel}`).join(' / ')}`, ''];
+      if (k.css) { try { fs.mkdirSync(path.join(base, OUTPUTS_DIR), { recursive: true }); fs.writeFileSync(path.join(base, css), `/* ${k.name} — ${k.concept || k.dir.key} (Team AG 스킨 시안, ${callName(k.who)}) */\n${k.credits?.length ? `/* 출처 (CanAG 분위기 카드):\n${k.credits.map((l) => ` * ${l.replace(/\*\//g, '* /')}`).join('\n')}\n */\n` : ''}${k.css}\n`, 'utf8'); const fi = fileInfo(base, css); if (fi) files.push(fi); } catch { /* 건너뜀 */ } }
+      return [`## ${k.name} (${k.id})`, k.concept ? `- 컨셉: ${k.concept}` : null, `- 방향: ${k.dir.text}`, k.mood ? `- 출발한 분위기 카드(CanAG): "${k.mood.name}"` : null, k.credits?.length ? `- 출처 표기: ${k.credits.join(' / ')}` : null, `- 만든 사람: ${callName(k.who)}`, `- 서버 측정: ${lineOf(k).split('\n').slice(1).map((l) => l.trim()).join(' ')}`, adFor(k.id) ? `- 한결 판정:\n${adFor(k.id).split('\n').slice(1).map((l) => `  ${l}`).join('\n')}` : null, k.fixNote ? `- 고친 것: ${k.fixNote}` : null, `- CSS: ${css}`, `- 캡처: ${k.shots.filter((x) => !/_\d\.png$/.test(x.rel)).map((x) => `${x.page} ${x.key} ${x.rel}`).join(' / ')}`, ''];
     }),
   ].filter((x) => x != null).join('\n');
   const guideRel = `${OUTPUTS_DIR}/스킨_시안_${stamp}.md`;

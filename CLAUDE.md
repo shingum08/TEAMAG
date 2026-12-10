@@ -28,6 +28,7 @@
 - 원칙: **만드는 건 한 명(Opus)이 깊게 · 펼치기와 검증은 여럿이 싸게 · 확인할 수 있는 건 서버가 AI 없이.**
 - 서버가 AI 없이 하는 일: zip 풀기·목차(`unzip.mjs`), GitHub 원본 받기·patch(`repo.mjs`), 근거 발췌·코드 지도(`evidence.mjs`), 화면 점검(`visualCheck.mjs` — PC·모바일 캡처, 대비·넘침·잘린 글자·작은 단추), 근거 대조·숫자 검증, 사용량 계측(`usageMeter.mjs`, `plan.mjs`), 요청 기록·예상 사용량(`requestHistory.mjs`).
 - 팀원: `personas/*.md`(26명), 팀: `personas/_팀.json`(6팀). 팀장 = `01_팀장.md`(편집장 원칙).
+- 디자인 카드 창고: CanAG(`node_modules/canag`, 커밋 고정 — 버전 올릴 때 package.json의 해시를 바꾸고 `npm install`).
 - 디자이너 자료: `library/design/`(재료함·표현 레시피·취향 등). 사진 도구 `tools/photo.mjs`(Openverse), 캡처 `tools/screenshot.mjs`.
 - 설정(화면에서 바꿈): `server/prefs.mjs` → PC의 `data/prefs.json`.
 - 무료 체험판: Gemini 무료 키(`server/gemini.mjs`, 유료 호출 잠금). 플러그인: `plugin/`(생성물), 원본 `plugin-src/`.
@@ -42,7 +43,7 @@
   - MarkItDown: 품질 같고 토큰 −10%, 시간 −15% / 코드 지도: 오차 범위(판정 보류)
   - 2026-12-09 저녁 디자인 프로젝트(다른 PC): 18:40~19:30 Max 5x 12%(=60%p) — v1.1 이전 기준선
 
-## 6. 현재 상태 (2026-12-10, v1.6.1)
+## 6. 현재 상태 (2026-12-10, v1.6.2)
 - v1.1: 서버 화면 점검 + 디자이너 고치기 1회, 디자인 "만드는 1명(Opus) + 점검(Haiku)", 팀장 편집장화(요청에 맞는 사람만·실패 첫 줄·예상 사용량 숫자·읽기 한도), GitHub 공개 저장소 원본 작업, Max 플랜 예산 2배.
 - v1.2: 디자인 재료함(사진 Openverse·DiceBear CC0·rough.js·GSAP·three.js·한글 글꼴), Canva를 "만드는 단계"에서 사용.
 - v1.3: 팀장은 Claude Code 기본 지침 + 인격(`preset`, 설정 leaderPreset), 방 기억 📌(`server/roomMemory.mjs` → 방의 `work/방_기억.md`, 모든 팀원이 매번 읽음), 대화 기록 중요도 3단계(`fitTranscript`), 팀장이 결과 파일·캡처를 직접 열어 확인.
@@ -54,6 +55,7 @@
 - 12/10 12:36 v1.5.1 실사용: 실제 52→58%(약 30%p, 목표 안) — 결과는 흔한 관리 화면 모양(같은 상자·주인공 없음·스킨은 색만). 13:20 `/혼자`: 61→67%(약 25~30%p) — 원본 복사, 거의 안 바뀜(그림 열기 0). → 결론: 구조보다 일을 시키는 방식 문제.
 - v1.6: 스킨 요청 + 원본 → `runSkinStudio`(실제 화면에 스킨 4벌 입히기: `skins.mjs` 변수 추출·CSS 검사·`injectSkin` → 서버 캡처·변화량 → 한결 판정 → 1회 고침, 설정 skinStudio), 제품 UI는 카드마다 첫 화면 시안을 그려 한결이 그림으로 고름(설정 visualDrafts) → 고른 파일에서 출발, `styleIssues`(같은 상자 비율·그림 면적·제목 비율)·`changeFromOriginal`, UI 지침에서 "표현 글자 금지" 삭제, 참고 그림 `data/design_refs/`(PC 전용)·`library/design/refs/`, 5시간 시작 값 = 첫 호출 기준, 혼자 모드 체크포인트 끔.
 - 12/10 14:02 v1.6.0 실사용(스킨 입히기): 실제 74→80%(약 30%p). 운영자 평가 "아까보다 훨씬 개선, 아직 색칠놀이 수준". 버그: 주석 때문에 스킨 CSS 규칙이 빠져 2벌만 보임, 홈 캡처가 인트로·영어·파일 목록 → v1.6.1에서 고침. 4벌을 고친 검사로 다시 입혀 찍은 비교 그림은 PC 방 폴더 outputs/스킨_비교_1210_1402_수정.png.
+- v1.6.2: CanAG(별도 공개 저장소 shingum08/CanAG — 뼈대 308·분위기 872 카드, 운영자 승인) 연결. package.json에 커밋 고정, 불러 쓰기만(복사 금지). `canagStarters` → 컨셉 카드 A·B·C에 뼈대×분위기 한 쌍씩, 스킨 입히기에는 분위기만. 출처는 `creditLines()` → 지시·`outputs/출처_*.md`·HTML 주석·스킨 CSS. CanAG를 바꿀 일은 CanAG 저장소에서(그쪽 Claude). 설정 canag.
 - **다음 과제(디자인 깊이)**: 스킨은 변수·덧씌우기만이라 "색칠놀이"에 머문다 → 배치·주인공 그림까지 바꾸는 "테마"(구조 변경 허용) 단계와 참고 그림 늘리기를 운영자와 정할 것.
 - 알려진 문제: Canva 로그인은 PC마다 따로(`9_Canva_연결.bat`) · 큰 GitHub 저장소를 받는 동안 서버가 잠깐 멈춤 · 비공개 저장소 미지원.
 

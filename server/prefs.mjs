@@ -11,6 +11,7 @@ const DEFAULTS = {
   designMode: 'maker', // v1.1 'maker' = 대표 디자이너 1명(Opus)이 끝까지 만들고 나머지는 캡처를 보고 점검 · 'team' = 예전 방식(아래 designJamMode)
   designJamMode: 'relay', // 'relay' = 하나의 시안을 함께 고쳐 가기, 'bakeoff' = 각자 시안 → 비평 → 통합
   leaderPreset: true, // v1.3 팀장은 Claude Code 기본 지침 위에 인격을 덧붙여 일한다 (끄면 예전처럼 인격 글만)
+  canag: true, // v1.6.2 CanAG 디자인 카드(뼈대·분위기)를 컨셉 카드·스킨의 출발점으로 쓴다 (AI 사용 0, 결과물에 출처 표기)
   visualDrafts: true, // v1.6 제품 UI 시안: 카드마다 첫 화면 한 장을 실제로 그려 팀장이 그림을 보고 고른다
   skinStudio: true, // v1.5.1 요청에 '스킨·테마'가 있으면 컨셉 카드 3장을 하나만 고르지 않고 스킨 3벌로 모두 만들어 스킨마다 찍는다
   reviewThenMake: true, // v1.4 디자인 '개선' 요청 + 첨부면: 검토 전에 서버가 지금 화면을 찍고, 검토 뒤 디자이너 1명이 시안까지 만든다
@@ -77,7 +78,7 @@ export function setPrefs(patch = {}) {
   if (['opus', 'sonnet', 'fable'].includes(patch.leaderModel)) next.leaderModel = patch.leaderModel;
   if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.leaderEffort)) next.leaderEffort = patch.leaderEffort;
   if (['haiku', 'sonnet'].includes(patch.topicModel)) next.topicModel = patch.topicModel;
-  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'penpot', 'memberOpus', 'explorer', 'testMode', 'visualCheck', 'leaderPreset', 'roomMemory', 'reviewThenMake', 'skinStudio', 'visualDrafts']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
+  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'penpot', 'memberOpus', 'explorer', 'testMode', 'visualCheck', 'leaderPreset', 'roomMemory', 'reviewThenMake', 'skinStudio', 'visualDrafts', 'canag']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
   ensureFolders();
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
   cache = next;
