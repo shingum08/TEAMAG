@@ -1768,6 +1768,33 @@ export function reviewScope(text) {
   const allows = (m) => designTeam.has(m.id) || designTeam.has(m.base) || /frontend/.test(`${m.id} ${m.base}`) || extra.some((f) => f.ids.test(m.id) || f.ids.test(m.base || ''));
   return { design, extra: extra.map((f) => f.name), allows };
 }
+// v1.4 검토 전에 서버가 현재 화면을 찍는다 (AI 0): 풀린 자료에서 대표 HTML 페이지(홈·앱)를 고른다. 약관류는 뺀다.
+const PAGE_SKIP = /(^|\/)(terms|privacy|refund|licenses?|legal|docs?|test|tests|examples?|vendor)(\/|$)/i;
+export function findPages(base, dirRel, max = 3) {
+  const root = path.join(base, dirRel);
+  const found = [];
+  const walk = (abs, rel, depth) => {
+    if (depth > 3) return;
+    let ents = [];
+    try { ents = fs.readdirSync(abs, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { if (!/^(node_modules|__MACOSX)$/.test(e.name) && !e.name.startsWith('.') && !PAGE_SKIP.test(r)) walk(path.join(abs, e.name), r, depth + 1); }
+      else if (e.name.toLowerCase() === 'index.html' && !PAGE_SKIP.test(r)) found.push({ rel: r, depth });
+    }
+  };
+  walk(root, '', 0);
+  found.sort((a, b) => a.depth - b.depth || a.rel.localeCompare(b.rel));
+  return found.slice(0, max).map(({ rel }) => {
+    const parts = rel.split('/').slice(0, -1);
+    return { rel: `${dirRel}/${rel}`, key: parts.length ? parts[parts.length - 1].replace(/[^\w가-힣-]/g, '') || 'page' : 'home' };
+  });
+}
+// 디자인 개선 요청이면 검토 뒤 시안까지 만든다 ("진단해 줘"가 아니라 "고쳐 줘")
+const MAKE_REQ = /개선|시안|리뉴얼|리디자인|바꿔|바꾸|고쳐|새로\s*(만들|디자인|짜)|만들어|디자인해/;
+export function wantsMakeAfterReview(text, scope) {
+  return Boolean(scope?.design) && MAKE_REQ.test(String(text || '')) && getPrefs().reviewThenMake !== false;
+}
 async function runReviewPipeline(room, msg, chain) {
   const people = membersById();
   const roomMembers = room.memberIds.map((id) => people[id]).filter(Boolean);
@@ -1792,7 +1819,7 @@ async function runReviewPipeline(room, msg, chain) {
   const maxPick = getPrefs().testMode ? TEST_MAX_MEMBERS : 6;
   note(`검토 방식: 서버가 자료를 모으고, 분야별 전문가가 한 번에 판단합니다 (팀장 계획 → 자료 묶음 → 분야별 검토 → 근거 대조·품질 검사 → 팀장 정리).`);
   chain.kind = 'review';
-  { const est = estimateLine('review'); if (est) note(est); }
+  { const est = estimateLine(wantsMakeAfterReview(request, reviewScope(request)) ? 'review_design' : 'review'); if (est) note(est); }
   // v1.1 요청 종류에 맞는 사람만: 디자인·UI 요청이면 디자인팀 + 프론트엔드 중심. 다른 분야는 사용자가 그 분야를 말했을 때만.
   const scope = reviewScope(request);
 
@@ -1858,6 +1885,30 @@ async function runReviewPipeline(room, msg, chain) {
   }
   say(leader, [`검토를 이렇게 나눕니다.`, ...picks.map((p) => `@${callName(p.m)} — ${p.view}`), common ? `공통: ${common}` : ''].filter(Boolean).join('\n'));
 
+  // ①-2 v1.4 현재 화면 캡처 (서버, AI 0) — 디자인 요청이면 홈·앱을 PC·모바일로 찍고 대비·넘침·잘린 글자를 잰다
+  const willMake = wantsMakeAfterReview(request, scope);
+  let nowShots = [];
+  let visualText = '';
+  if (scope.design && getPrefs().visualCheck !== false) {
+    const pages = findPages(base, z.dir);
+    if (pages.length) {
+      note(`서버가 지금 화면 ${pages.length}개(${pages.map((pg) => pg.rel.slice(z.dir.length + 1)).join(', ')})를 PC·모바일로 찍어 잽니다.`);
+      const parts = [];
+      for (const pg of pages) {
+        const res = await inspectHtml(base, pg.rel, { outDir: `${WORK_DIR}/shots`, tag: `현재_${pg.key}` }).catch((err) => ({ ok: false, shots: [], error: err.message }));
+        if (!res.shots?.length) { parts.push(`### ${pg.rel}
+캡처 실패${res.error ? `: ${res.error}` : ''}`); continue; }
+        nowShots.push(...res.shots.map((sh) => ({ ...sh, page: pg.rel })));
+        const iss = visualIssues(res);
+        parts.push(`### ${pg.rel}
+캡처: ${res.shots.map((sh) => `${sh.key} ${sh.rel}`).join(' / ')}
+${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대비·넘침·잘린 글자·작은 단추)에는 문제가 없다'}`);
+      }
+      if (parts.length) visualText = `서버가 압축을 푼 파일을 브라우저로 직접 열어 찍었다 (서버 API가 필요한 화면은 로딩 상태로 보일 수 있다).\n${parts.join('\n\n')}`;
+    }
+  }
+  const seesShots = (m) => nowShots.length > 0 && (m.capabilities || []).includes('shot');
+
   // ② 자료 묶음 (서버, AI 0) → ③ 분야별 전문가 한 번에
   const principles = reviewPrinciples();
   const results = await Promise.all(picks.map(async (p) => {
@@ -1867,18 +1918,23 @@ async function runReviewPipeline(room, msg, chain) {
     const excerpts = grepExcerpts(base, z.dir, p.keywords, { maxChars: 20000 });
     const configs = wantsConfig(p.m) ? configPack(base, z.dir) : '';
     const memberMap = useMap ? codeMap(base, z.dir, { keywords: p.keywords, maxDefs: 30, maxChars: 3000 }) : '';
-    const pack = [`## 파일 목록\n${capText(outline, 2500)}`, memberMap ? `## 코드 지도 (내 관점의 함수 먼저, 파일:줄 · 참조 수)\n${memberMap}` : '', ...mats, configs ? `## 배포·보안 설정 파일 (서버가 통째로 넣음)\n${configs}` : '', excerpts ? `## 원본 발췌 (키워드로 찾음 — 줄 번호는 원본 그대로)\n${excerpts}` : ''].filter(Boolean).join('\n\n');
+    const pack = [`## 파일 목록\n${capText(outline, 2500)}`, visualText && scope.allows(p.m) ? `## 현재 화면 (서버가 PC·모바일로 찍고 잰 값)\n${visualText}` : '', memberMap ? `## 코드 지도 (내 관점의 함수 먼저, 파일:줄 · 참조 수)\n${memberMap}` : '', ...mats, configs ? `## 배포·보안 설정 파일 (서버가 통째로 넣음)\n${configs}` : '', excerpts ? `## 원본 발췌 (키워드로 찾음 — 줄 번호는 원본 그대로)\n${excerpts}` : ''].filter(Boolean).join('\n\n');
     const brief = `사용자 요청: ${request}\n맡은 관점: ${p.view}${common ? `\n공통: ${common}` : ''}`;
     const sys = buildSystemPrompt(p.m, { stageNote: `[검토 원칙]\n${principles}` });
     const model = 'sonnet'; // 한 번에 쓰는 일이라 Sonnet으로 충분하다 (반복이 없어 모델보다 자료 묶음의 질이 중요)
+    // v1.4 화면을 보는 팀원(디자이너·프론트)은 첫 판단 때만 서버 캡처를 Read로 연다 — 다른 파일은 열지 않는다
+    const look = seesShots(p.m) && scope.allows(p.m);
     const write = (extra, draft) => ask({
       systemPrompt: sys,
       model,
-      tools: [],
+      tools: look && !extra && !draft ? ['Read'] : [],
+      ...(look && !extra && !draft ? { maxTurns: 4, readBudget: 20_000 } : {}),
       memberId: p.m.id,
       memberName: p.m.name,
       message: [
-        '[검토 — 도구 없이, 아래 자료만으로 한 번에 쓴다]',
+        look && !extra && !draft
+          ? `[검토 — 아래 자료와 서버가 찍은 현재 화면으로 한 번에 쓴다. 먼저 캡처 그림만 Read로 한 번에(동시에) 연다: ${nowShots.map((sh) => sh.rel).join(', ')} — 다른 파일은 열지 않는다]`
+          : '[검토 — 도구 없이, 아래 자료만으로 한 번에 쓴다]',
         brief,
         '',
         '[자료 묶음]',
@@ -1971,6 +2027,7 @@ async function runReviewPipeline(room, msg, chain) {
       '4. 다음 단계(P1) 5개 이내',
       '5. 팀원끼리 엇갈린 판단과 사용자가 결정해야 할 것',
       '- 같은 항목은 한 번만 쓴다. 3~5에서 다시 나오면 번호(P0-3)로만 가리킨다.',
+      ...(willMake ? ['- 이어서 디자이너가 이 검토를 바탕으로 시안을 바로 만든다. 그래서 5번에서 사용자에게 질문하지 않는다: 결정할 것은 팀 기본안을 "가정:"으로 적고, 시안을 본 뒤 바꿀 수 있다고만 쓴다.'] : []),
       '- 점검표 점수나 "통과" 같은 자기 평가는 쓰지 않는다.',
       '팀원 원문은 서버가 문서 끝에 부록으로 붙인다.',
     ].join('\n'),
@@ -1982,10 +2039,43 @@ async function runReviewPipeline(room, msg, chain) {
   fs.writeFileSync(path.join(base, outRel), `# 분야별 검토 — ${request.slice(0, 60)}\n\n${String(fin.text || '').trim()}\n\n## 부록\n${results.map((r) => `- ${r.rel}`).join('\n')}\n`, 'utf8');
   appendAppendix(base, outRel);
   fj.done();
-  say(leader, `${String(fin.text || '').trim()}\n\n통합 문서: ${outRel} (팀원 원문 부록 포함)`, [fileInfo(base, outRel)].filter(Boolean), {}, false);
+  const nowPc = nowShots.filter((sh) => sh.key === 'PC').map((sh) => fileInfo(base, sh.rel)).filter(Boolean);
+  say(leader, `${String(fin.text || '').trim()}\n\n통합 문서: ${outRel} (팀원 원문 부록 포함)${nowPc.length ? `\n지금 화면 캡처: ${nowShots.filter((sh) => sh.key === 'PC').map((sh) => sh.rel).join(', ')}` : ''}${willMake ? '\n\n이어서 이 검토를 바탕으로 시안을 만듭니다.' : ''}`, [fileInfo(base, outRel), ...nowPc].filter(Boolean), {}, false);
+
+  // ⑥ v1.4 디자인 개선 요청이면 검토 → 시안: 만드는 1명(Opus) + 점검(Haiku) + 서버 화면 점검
+  if (willMake && !chain.stopped) {
+    const isDesigner = (m) => m && (m.capabilities || []).includes('shot') && /designer/.test(`${m.id} ${m.base || ''}`);
+    const maker = [people.designer, ...picks.map((x) => x.m)].find(isDesigner);
+    if (maker) {
+      const critics = picks.map((x) => x.m).filter((m) => m.id !== maker.id && (isDesigner(m) || /frontend/.test(`${m.id} ${m.base || ''}`))).slice(0, 2);
+      const join = [maker, ...critics].filter((m) => !room.memberIds.includes(m.id));
+      if (join.length) { room.memberIds = [...room.memberIds, ...join.map((m) => m.id)]; db.setRoomMembers(room.id, room.memberIds); broadcast('rooms', db.listRooms()); }
+      chain.kind = 'review_design';
+      note(`검토 결론을 바탕으로 ${callName(maker)} 님이 시안을 만듭니다${critics.length ? ` (점검: ${critics.map(callName).join(', ')})` : ''}.`);
+      const brief = [
+        `사용자 요청: ${request}`,
+        '',
+        `[팀 검토 결론 — 이걸 바탕으로 만든다. 전문: ${outRel}]`,
+        capText(String(fin.text || '').trim(), 5000),
+        '',
+        `[원본] 사용자가 올린 자료는 ${z.dir}/ 에 풀려 있다. 기존 색·글꼴 변수와 화면 구조는 필요한 부분만 읽는다 (큰 파일은 검색해서 해당 부분만).`,
+        ...(nowShots.length ? ['[지금 화면 — 서버 캡처]', ...nowShots.map((sh) => `- ${sh.page} ${sh.key}: ${sh.rel}`), visualText ? capText(visualText, 2000) : ''] : []),
+        '',
+        '[정할 것이 남아 있으면] 사용자에게 되묻지 않는다. 팀 기본안을 따르고, 시안 맨 위 주석과 답변에 "가정:"으로 적는다.',
+      ].filter((x) => x !== '').join('\n');
+      const made = await runDesignMaker(room.id, { designers: [maker, ...critics], brief, chain, kind: 'ui' }).catch((err) => {
+        postSystem(room.id, `시안 만들기 중 문제가 생겼습니다. ${friendly(String(err.message || err))}`, { error: true });
+        return { ok: false };
+      });
+      if (made?.ok && chain.reported) return; // 시안 답이 채널에 올라가면서 사용량 보고도 붙었다
+    } else note('시안을 만들 디자이너가 방에도 팀에도 없어 검토로 마칩니다.');
+  }
+  if (chain.reported) return;
+  chain.reported = true;
   setTimeout(() => {
     const text = usageReport(chain.id, { fiveStart: chain.fiveStart ?? null, fiveEnd: fiveHourPercent(), budgetPp: null, detail: true });
     if (text) postSystem(room.id, text, { usageReport: true });
+    { const u = chainUsage(chain.id); recordRequest({ kind: chain.kind || 'review', pp: u.pp, members: u.byMember?.size || 0, calls: u.calls || 0 }); } // v1.4 검토도 예상 사용량 기록에 남긴다
   }, 1500);
 }
 
