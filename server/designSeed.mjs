@@ -102,3 +102,75 @@ export function designSeedNote(mode = 'solo') {
     '※ 이 시드는 홍보물(포스터·랜딩 첫 화면·카드뉴스 등)용이다. 매일 쓰는 앱·도구 화면(제품 UI)이면 이 시드를 쓰지 말고 library/design/제품UI_원칙.md를 따른다.',
   ].join('\n');
 }
+
+// ── v1.5 제품 UI용 시드 ── 앱·도구 화면은 포스터 시드를 쓰지 않는다. 대신 은유·화면 원형·밀도·서명 디테일을 무작위로 골라
+// 컨셉 카드끼리 서로 다르게 출발하게 한다 (12/10 진단: 시드 없는 1명 제작 → 평균적인 AI 화면).
+const UI_METAPHORS = [
+  '스튜디오 하드웨어 — 랙·노브·LED처럼 만지는 장비', '리드시트 에디토리얼 — 종이·잉크·넓은 여백', '무대 조명 — 어둠 속 한 점의 빛',
+  '아날로그 콘솔 — 미터·눈금·채널 스트립', '스위스 정밀 도구 — 그리드·큰 숫자·절제', '빈티지 레코드 슬리브 — 큰 색면·레이블',
+  '연습 노트 — 손글씨 메모·형광펜·클립', '모던 오디오 앱 — 깊이·반투명 층·부드러운 빛',
+];
+const UI_LAYOUTS = [
+  '왼쪽 레일 + 큰 작업 캔버스 + 오른쪽 속성 패널', '상단 명령 바 + 전체 폭 캔버스 + 하단 트랜스포트(재생 줄)',
+  '캔버스 중심 + 떠 있는 도구 팔레트', '2단 — 왼쪽 목록, 오른쪽 작업 화면', '모바일 우선 카드 쌓기 + 아래에서 올라오는 시트',
+];
+const UI_TYPE = [
+  'IBM Plex Sans KR (본문) + IBM Plex Mono (숫자·코드)', 'Noto Sans KR (본문) + JetBrains Mono (숫자)',
+  'Gothic A1 (본문) + DM Mono (숫자)', 'Pretendard (본문) + Hahmlet 700 (제목만)', 'Noto Sans KR (본문) + Fraunces 이탤릭 (제목만)',
+  'Gowun Dodum (본문) + Space Mono (숫자)',
+];
+const UI_SIGNATURE = [
+  '재생 위치를 따라가는 빛', '노브·슬라이더의 촉감 있는 그림자', '템포·마디 숫자를 크게', '종이 질감 위 잉크', 'VU 미터 모양 진행 표시',
+  '강조색 딱 하나만 쓰는 엄격함', '상태가 바뀔 때 짧은 기계적 움직임', '악보 칸 사이 얇은 금속 선',
+];
+const UI_DENSITY = ['여유 — 넓은 여백, 큰 글자', '표준', '촘촘 — 전문가 도구처럼 정보가 많다'];
+
+export function newUiSeed() {
+  const hist = readHistory();
+  const recent = (k) => hist.slice(-6).map((h) => h[k]);
+  const seed = {
+    kind: 'ui',
+    metaphor: pick(UI_METAPHORS, recent('metaphor')),
+    layout: pick(UI_LAYOUTS, recent('layout')),
+    fonts: pick(UI_TYPE, recent('fonts')),
+    signature: pick(UI_SIGNATURE, recent('signature')),
+    density: pick(UI_DENSITY),
+    accent: pick(ACCENT_HUES, recent('accent')),
+    at: new Date().toISOString(),
+  };
+  try {
+    ensureFolders();
+    fs.writeFileSync(HISTORY, JSON.stringify([...hist, seed].slice(-30), null, 2), 'utf8');
+  } catch {
+    /* 기록 실패는 무시 */
+  }
+  return seed;
+}
+
+// 컨셉 카드용 시드 글 (ui: 제품 UI, 그 밖: 홍보물)
+export function conceptSeedNote(kind = 'ui') {
+  if (kind === 'ui') {
+    const s = newUiSeed();
+    return [
+      '[이번 컨셉의 무작위 시드 — 제품 UI용. 다른 디자이너와 다른 곳에서 출발하게 한다]',
+      `- 은유: ${s.metaphor}`,
+      `- 화면 원형: ${s.layout}`,
+      `- 글꼴: ${s.fonts} (Google Fonts에서 <link>로)`,
+      `- 밀도: ${s.density}`,
+      `- 서명 디테일(기억에 남을 한 가지): ${s.signature}`,
+      `- 강조색 계열: ${s.accent}`,
+      '브리프·기존 브랜드와 정면으로 어긋나는 항목만 바꾸고, 바꾼 이유를 적는다.',
+    ].join('\n');
+  }
+  const s = newDesignSeed();
+  return [
+    '[이번 컨셉의 무작위 시드 — 홍보물용]',
+    `- 방향: ${s.direction}`,
+    `- 레이아웃 원형: ${s.layout}`,
+    `- 글꼴 짝: ${s.fonts}`,
+    `- 강조색 계열: ${s.accent}`,
+    `- 인터랙션: ${s.interactions.join(', ')}`,
+    `- 질감·디테일: ${s.texture}`,
+    '브리프와 정면으로 어긋나는 항목만 바꾸고, 바꾼 이유를 적는다.',
+  ].join('\n');
+}

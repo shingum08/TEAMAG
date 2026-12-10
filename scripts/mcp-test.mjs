@@ -1,13 +1,13 @@
-// 디자인 도구 연결 확인: node scripts/mcp-test.mjs canva | figma
+// 디자인 도구 연결 확인: node scripts/mcp-test.mjs canva | figma | penpot
 // Team AG 팀원이 그 도구를 쓸 수 있는지만 본다 (아무것도 만들지 않는다).
 import { ensureFolders } from '../server/paths.mjs';
 
 ensureFolders();
 const name = (process.argv[2] || 'canva').toLowerCase();
-const LABEL = { canva: 'Canva', figma: 'Figma', law: '법령·판례(법제처)', dart: 'DART 전자공시', kosis: 'KOSIS 통계' };
-const BAT = { canva: '9_Canva_연결.bat', figma: '10_Figma_연결.bat', law: '11_데이터_연결.bat', dart: '11_데이터_연결.bat', kosis: '11_데이터_연결.bat' };
+const LABEL = { canva: 'Canva', figma: 'Figma', penpot: 'Penpot', law: '법령·판례(법제처)', dart: 'DART 전자공시', kosis: 'KOSIS 통계' };
+const BAT = { canva: '9_Canva_연결.bat', figma: '10_Figma_연결.bat', penpot: '18_Penpot_연결.bat', law: '11_데이터_연결.bat', dart: '11_데이터_연결.bat', kosis: '11_데이터_연결.bat' };
 if (!LABEL[name]) {
-  console.log('사용법: node scripts/mcp-test.mjs canva | figma | law | dart | kosis');
+  console.log('사용법: node scripts/mcp-test.mjs canva | figma | penpot | law | dart | kosis');
   process.exit(1);
 }
 let mod;
@@ -18,8 +18,8 @@ try {
   console.log(err.message);
   process.exit(1);
 }
-const { ask, CANVA_MCP, FIGMA_MCP, dataMcp, getMcpStatus } = mod;
-const servers = name === 'canva' ? CANVA_MCP : name === 'figma' ? FIGMA_MCP : dataMcp([name]);
+const { ask, CANVA_MCP, FIGMA_MCP, penpotMcp, dataMcp, getMcpStatus } = mod;
+const servers = name === 'canva' ? CANVA_MCP : name === 'figma' ? FIGMA_MCP : name === 'penpot' ? penpotMcp() : dataMcp([name]);
 if (!Object.keys(servers).length) {
   console.log(`[건너뜀] ${LABEL[name]} 키가 없습니다.`);
   process.exit(0);

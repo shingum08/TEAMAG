@@ -35,7 +35,7 @@
   const PHASE_LABEL = { meeting: '회의', work: '섹션 작성', feedback: '상호 피드백', compile: '정리' };
   const TASK_STATUS = { todo: '할 일', doing: '진행 중', done: '완료' };
   const STAGES = [['meeting', '팀 회의'], ['work', '섹션 작성'], ['feedback', '상호 피드백'], ['compile', '보고서 정리']];
-  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처', video: '영상 편집', canva: 'Canva', figma: 'Figma', law: '법령·판례', dart: 'DART 공시', kosis: 'KOSIS 통계' };
+  const CAP_LABEL = { web: '웹', files: '파일', code: '명령 실행', shot: '화면 캡처', video: '영상 편집', canva: 'Canva', figma: 'Figma', penpot: 'Penpot', law: '법령·판례', dart: 'DART 공시', kosis: 'KOSIS 통계' };
 
   // ---------- 공통 도우미 ----------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -528,6 +528,7 @@
     if (!st) return '· 아직 확인 전';
     if (st.status === 'needs-auth') return `· 로그인 필요 (${bat})`;
     if (st.status === 'failed') return '· 연결 실패';
+    if (st.acct) return '· 연결됨 (Claude 계정의 Canva 연결)';
     if (st.tools > 0) return '· 연결됨';
     return '· 확인 중';
   }
@@ -572,8 +573,9 @@
         <select data-pref="testBudgetPct">${[4, 6, 8, 10, 15].map((v) => `<option value="${v}" ${Number(s.prefs?.testBudgetPct || 8) === v ? 'selected' : ''}>${v}%p</option>`).join('')}</select></label>
       <label class="pref" title="팀원마다 가벼운 탐색원이 근거를 먼저 모읍니다. 구독 사용량은 모델보다 읽는 양에 비례해서 보통은 끄는 편이 쌉니다."><input type="checkbox" data-pref="explorer" ${s.prefs?.explorer ? 'checked' : ''}> 팀원별 탐색원 (사용량 많음)</label>
       <label class="pref" title="마케팅·콘텐츠 결과물을 타깃 기반 가상 고객 3명에게 보여 주고 반응(멈춤·선호·망설임·의향)을 붙입니다. 실제 고객이 아닌 AI 시뮬레이션입니다."><input type="checkbox" data-pref="customerPanel" ${s.prefs?.customerPanel !== false ? 'checked' : ''}> 가상 고객 패널</label>
-      <label class="pref" title="디자이너가 포스터·카드뉴스·배너 같은 그래픽을 Canva로 만듭니다. 처음 한 번 9_Canva_연결.bat으로 로그인해야 합니다."><input type="checkbox" data-pref="canva" ${s.prefs?.canva !== false ? 'checked' : ''}> Canva 사용 <span class="pref-sum">${canvaLabel(s.mcp?.canva, '9_Canva_연결.bat')}</span></label>
+      <label class="pref" title="디자이너가 포스터·카드뉴스·배너 같은 그래픽을 Canva로 만듭니다. 처음 한 번 9_Canva_연결.bat으로 로그인해야 합니다."><input type="checkbox" data-pref="canva" ${s.prefs?.canva !== false ? 'checked' : ''}> Canva 사용 <span class="pref-sum">${canvaLabel(s.mcp?.['claude.ai Canva']?.tools > 0 || s.mcp?.['claude.ai Canva']?.status === 'connected' ? { status: 'connected', tools: 1, acct: true } : s.mcp?.canva, '9_Canva_연결.bat')}</span></label>
       <label class="pref" title="디자이너가 웹·앱 화면을 편집 가능한 Figma 원본으로 만듭니다. 처음 한 번 10_Figma_연결.bat으로 로그인해야 하고, Figma 유료 플랜이 필요합니다."><input type="checkbox" data-pref="figma" ${s.prefs?.figma !== false ? 'checked' : ''}> Figma 사용 <span class="pref-sum">${canvaLabel(s.mcp?.figma, '10_Figma_연결.bat')}</span></label>
+      <label class="pref" title="오픈소스 디자인 도구 Penpot(피그마 대신, 무료)에 디자이너가 편집 가능한 원본을 그립니다. 18_Penpot_연결.bat으로 서버 주소를 한 번 넣어야 합니다."><input type="checkbox" data-pref="penpot" ${s.prefs?.penpot !== false ? 'checked' : ''}> Penpot 사용 <span class="pref-sum">${canvaLabel(s.mcp?.penpot, '18_Penpot_연결.bat')}</span></label>
       <div class="pref" title="법률·리서치·기획 팀원이 법제처·DART·KOSIS 원천 데이터를 직접 조회합니다. 11_데이터_연결.bat에서 키를 넣습니다.">공공 데이터 <span class="pref-sum">${dataLabel(s)}</span></div>
       <button type="button" class="pref-link" data-company>회사·사용자 정보 편집</button>
       <label class="pref" title="디자이너가 2명 이상 불리면 함께 작업합니다. 사용량이 늘어납니다.">디자인 잼
@@ -1813,7 +1815,7 @@
         await post('/api/prefs', { [key]: value });
         if (key === 'autoApprove') toast(value ? '명령 실행을 자동 승인합니다. 위험한 명령은 계속 막습니다.' : '명령 실행 전에 승인을 받습니다.');
         if (key.startsWith('design')) toast('다음 디자인 잼부터 적용됩니다.');
-        if (['leaderModel', 'leaderEffort', 'topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma'].includes(key)) toast('다음 요청부터 적용됩니다.');
+        if (['leaderModel', 'leaderEffort', 'topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'penpot'].includes(key)) toast('다음 요청부터 적용됩니다.');
       } catch (err) { toast(err.message); }
       return;
     }

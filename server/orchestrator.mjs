@@ -6,11 +6,11 @@
 // - runTask: 프로젝트 진행(projects.mjs)이 모델·도구·분량을 정해 팀원 한 명에게 일을 시킬 때 쓴다.
 import { randomUUID } from 'node:crypto';
 import * as db from './db.mjs';
-import { ask, toolsFor, getLastRateLimit, CANVA_MCP, FIGMA_MCP, dataMcp } from './claude.mjs';
+import { ask, toolsFor, getLastRateLimit, CANVA_MCP, FIGMA_MCP, penpotMcp, dataMcp } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { getPrefs, freeMode } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
-import { designSeedNote } from './designSeed.mjs';
+import { designSeedNote, conceptSeedNote } from './designSeed.mjs';
 import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
@@ -69,7 +69,7 @@ const DELEGATE_MAX_TURNS = 20;
 const HEAVY_MAX_TURNS = 40; // 디자이너(화면 캡처)·개발처럼 단계가 많은 팀원
 const CONTINUE_MAX_TURNS = 15; // 단계 한도에 닿았을 때 한 번 더 주는 마무리 단계
 // v1.3 팀장은 Claude Code 기본 지침(확인하고 말하기·도구 쓰는 법) 위에 인격을 덧붙여 일한다 — 설정에서 끌 수 있다(전후 비교용)
-const leaderPreset = (member) => member?.id === LEADER_ID && getPrefs().leaderPreset !== false;
+const leaderPreset = (member) => (member?.id === LEADER_ID && getPrefs().leaderPreset !== false) || member?.id === 'solo'; // 혼자 모드는 늘 Claude Code 기본 지침 위에서 (1:1과 같은 조건)
 const LEADER_MAX_TURNS = 12; // 팀장의 한 번 호출 안 단계 수
 // 세션 길이 상한: 이어가던 대화가 이보다 길면 새 세션으로 시작한다 (최근 대화 30개는 방 기록으로 다시 전달).
 // 긴 세션은 짧은 요청에도 전체를 다시 읽고, 캐시가 끊기면 전체를 다시 저장해서 사용량이 크게 든다.
@@ -102,10 +102,11 @@ const FETCH_RE = toolCommand('fetch.mjs', '"?https:\\/\\/[^\\s"$`\\\\;&|><]+"?\\
 const isFetchCommand = (cmd) => FETCH_RE.test(String(cmd || ''));
 const canvaOn = (member) => member.capabilities.includes('canva') && getPrefs().canva !== false && !freeMode();
 const figmaOn = (member) => member.capabilities.includes('figma') && getPrefs().figma !== false && !freeMode();
+const penpotOn = (member) => member.capabilities.includes('penpot') && getPrefs().penpot !== false && !freeMode() && Object.keys(penpotMcp()).length > 0; // v1.5 키(주소)가 있을 때만
 const DATA_CAPS = ['law', 'dart', 'kosis'];
 const dataCapsOf = (member) => DATA_CAPS.filter((c) => member.capabilities.includes(c));
 const mcpFor = (member) => {
-  const out = { ...(canvaOn(member) ? CANVA_MCP : {}), ...(figmaOn(member) ? FIGMA_MCP : {}), ...dataMcp(dataCapsOf(member)) };
+  const out = { ...(canvaOn(member) ? CANVA_MCP : {}), ...(figmaOn(member) ? FIGMA_MCP : {}), ...(penpotOn(member) ? penpotMcp() : {}), ...dataMcp(dataCapsOf(member)) };
   return Object.keys(out).length ? out : null;
 };
 // 영상 도구: node tools/video.mjs <명령> ... (분석·무음 컷·자막·배경음·세로 변환·릴스)
@@ -156,7 +157,8 @@ function isDangerous(toolName, input) {
 
 // ---------- 도우미 ----------
 function membersById() {
-  return Object.fromEntries(loadPersonas().map((m) => [m.id, m]));
+  // 숨김 팀원은 빼되, 비교 실험용 '혼자 모드'(solo)는 부를 수 있게 둔다 (팀 목록·검토 계획에는 hidden이라 들어가지 않는다)
+  return Object.fromEntries(loadPersonas({ includeHidden: true }).filter((m) => !m.hidden || m.id === 'solo').map((m) => [m.id, m]));
 }
 
 function escapeRegex(s) {
@@ -334,6 +336,8 @@ function roomNote(room, member, roomMembers, opts = {}) {
                 `  ③ PNG(인쇄물이면 PDF도)로 내보내고, 받은 주소를 node "${FETCH_SCRIPT}" "<주소>" ${OUTPUTS_DIR}/최종_이름.png 로 방 폴더에 저장한다. 저장한 PNG를 Read로 열어 직접 확인한다.`,
                 '  ④ 답변에 저장한 파일 이름과 Canva 편집 링크를 적는다 (사용자가 Canva에서 바로 고칠 수 있다).',
                 '- 웹 페이지는 HTML로 만들되, 히어로 그래픽 같은 큰 이미지는 Canva로 만들어 내려받아 HTML에 넣을 수 있다.',
+                '- Canva 도구는 mcp__canva__… 또는 Claude 계정 연결인 mcp__claude_ai_Canva__… 이름으로 보인다. 둘 중 연결된 쪽을 쓴다.',
+                '- 앱·웹 화면도 큰 그래픽(히어로 그림·질감·일러스트)이 필요하면 Canva 이미지 생성으로 만들어 내려받아 HTML에 넣는다. 화면 구조 자체는 HTML로 만든다.',
                 '- Canva 도구가 보이지 않거나 로그인 오류가 나면 HTML로 만들고, 답변 끝에 "Canva 연결이 필요합니다 (9_Canva_연결.bat)"라고 적는다.',
               ]
             : []),
@@ -346,6 +350,16 @@ function roomNote(room, member, roomMembers, opts = {}) {
                 '- 글꼴은 Figma에서 쓸 수 있는 것만 (Google Fonts 계열, 예: Noto Sans KR·Black Han Sans). Figma 쓰기는 유료 플랜(Professional 이상) 편집 권한이 필요하다.',
                 '- Figma 도구가 보이지 않거나 권한·한도 오류가 나면 HTML로 만들고, 답변 끝에 "Figma 연결이 필요합니다 (10_Figma_연결.bat)" 또는 받은 오류를 그대로 적는다.',
                 '- 포스터·카드뉴스처럼 그래픽 한 장이면 Figma보다 Canva가 낫다 (소재가 많다).',
+              ]
+            : []),
+          ...(penpotOn(member)
+            ? [
+                '',
+                '[Penpot — 오픈소스 디자인 도구(피그마 대신). 사용자가 Penpot·피그마·"편집 가능한 원본"을 원하면 Penpot에 그린다. 그 밖에는 HTML이 기본 결과물이다]',
+                '- 먼저 사용자에게 할 일 하나를 안내한다: Penpot(design.penpot.app)에서 디자인 파일을 열고 메뉴의 MCP → Connect를 누른다. 연결된 파일에만 그릴 수 있다.',
+                '- 순서: ① high_level_overview로 열린 파일을 본다 ② 필요하면 penpot_api_info로 쓸 함수를 확인한다 ③ execute_code로 보드(프레임)·텍스트·색·컴포넌트를 실제 레이어로 만든다 (그림 한 장으로 붙이지 않는다) ④ 결과를 다시 확인한다.',
+                '- 이미 만든 HTML 시안이 있으면 같은 팔레트·글꼴·간격으로 핵심 화면을 Penpot 보드로 옮긴다. 원격 연결은 내 컴퓨터 파일을 직접 올리지 못한다.',
+                '- 쓰기 전에 읽기부터 한다 (다른 사람 파일을 지우지 않는다). 연결 오류면 HTML로 만들고 답변 끝에 "Penpot 연결이 필요합니다 (18_Penpot_연결.bat)"라고 적는다.',
               ]
             : []),
           // 무작위 시드는 혼자 작업할 때와 각자 시안 단계에만 (함께 만들기는 발산 지시 안에 슬롯별로 넣는다)
@@ -365,7 +379,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
       ...(member.id === LEADER_ID && loadTeams().length
         ? [
             '- 팀 (팀 이름으로 부르면 방에 없는 팀원도 들어온다):',
-            ...teamRoster(Object.values(membersById()), { exclude: [member.id, 'operator'] }).map((l) => `  ${l}`),
+            ...teamRoster(Object.values(membersById()), { exclude: [member.id, 'operator', 'solo'] }).map((l) => `  ${l}`),
             `- 이 방에 지금 있는 팀원: ${others.join(', ') || '없음'}.`,
           ]
         : [`- 이 방의 다른 팀원: ${others.join(', ') || '없음'}. 방에 없는 팀원은 부를 수 없다.`]),
@@ -499,12 +513,15 @@ function makeCanUseTool(member, job, base) {
     const target = input?.file_path ?? input?.notebook_path ?? input?.path;
     if (['Read', 'Glob', 'Grep'].includes(toolName) && (insideDir(base, target) || insideDir(LIBRARY_DIR, target))) return allow(input);
     // Canva 도구 (Canva 능력이 있는 팀원만)
-    if (String(toolName).startsWith('mcp__canva__')) {
+    if (String(toolName).startsWith('mcp__canva__') || /^mcp__claude_ai_canva__/i.test(String(toolName))) { // v1.5 Claude 계정에 붙은 Canva 연결(claude.ai Canva)도 같은 규칙
       return canvaOn(member) ? allow(input) : { behavior: 'deny', message: 'Canva를 쓸 수 없는 팀원입니다.' };
     }
     // 공공 데이터 조회 도구 (읽기 전용) — 해당 능력이 있는 팀원만
     const dm = String(toolName).match(/^mcp__(law|dart|kosis)__/);
     if (dm) return member.capabilities.includes(dm[1]) ? allow(input) : { behavior: 'deny', message: '이 데이터 도구를 쓸 수 없는 팀원입니다.' };
+    if (String(toolName).startsWith('mcp__penpot__')) {
+      return penpotOn(member) ? allow(input) : { behavior: 'deny', message: 'Penpot을 쓸 수 없는 팀원입니다 (18_Penpot_연결.bat).' };
+    }
     if (String(toolName).startsWith('mcp__figma__')) {
       return figmaOn(member) ? allow(input) : { behavior: 'deny', message: 'Figma를 쓸 수 없는 팀원입니다.' };
     }
@@ -963,7 +980,7 @@ async function runJob(job) {
     const sess = first.reply.sessionId;
     const saved = { instruction: job.instruction, opts: job.opts };
     job.instruction = note;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, minPp: 1.5, continueTurns: 8, dropTools: ['Bash', 'WebSearch', 'WebFetch'], readBudget: 150_000 };
+    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, minPp: job.opts.fixPp || 1.5, guaranteePp: job.opts.fixPp || 0, continueTurns: 8, dropTools: ['Bash', 'WebSearch', 'WebFetch'], readBudget: 150_000 };
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
@@ -1248,7 +1265,7 @@ async function runJob(job) {
           const look = async (tag) => { const out = []; for (const rel of htmls) out.push({ rel, res: await inspectHtml(base, rel, { tag }) }); return out; };
           const firstLook = await look('1차');
           let after = firstLook;
-          const shotLines = firstLook.flatMap((f) => f.res.shots.map((x) => `- ${htmls.length > 1 ? `${path.basename(f.rel)} ` : ''}${x.key} ${x.width}px: ${x.rel}`));
+          const shotLines = firstLook.flatMap((f) => f.res.shots.flatMap((x) => [x.rel, ...(x.slices || [])].map((r2, i) => `- ${htmls.length > 1 ? `${path.basename(f.rel)} ` : ''}${x.key}${i ? ` ${i + 1}장` : ''} ${x.width}px: ${r2}`)));
           const issues = firstLook.flatMap((f) => visualIssues(f.res).map((x) => (htmls.length > 1 ? `${path.basename(f.rel)} ${x}` : x)));
           const spent = chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp()) * 1.2;
           if (shotLines.length && !job.opts.noVisualFix && !spent) {
@@ -1266,6 +1283,14 @@ async function runJob(job) {
             ].join('\n');
             outcome = await seeAndFix(outcome, note);
             after = await look('확인');
+            // v1.5 2번째 고치기: 서버가 잰 문제가 아직 남았고, 이 작업이 여러 번 고치기를 허락했을 때만 (같은 대화에서)
+            for (let round = 2; round <= (job.opts.visualRounds || 1); round++) {
+              const left2 = after.flatMap((f) => visualIssues(f.res).map((x) => (htmls.length > 1 ? `${path.basename(f.rel)} ${x}` : x)));
+              if (!left2.length || chain.stopped || chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp()) * 1.2) break;
+              const lines2 = after.flatMap((f) => f.res.shots.flatMap((x) => [x.rel, ...(x.slices || [])].map((r2) => `- ${r2}`)));
+              outcome = await seeAndFix(outcome, ['[서버 화면 점검 — 다시 찍었다. 아직 남은 문제만 고친다]', '새 캡처:', ...lines2, '', '남은 문제:', ...left2.slice(0, 10).map((x) => `- ${x}`), '', 'Edit로 해당 부분만 고친다. 답변: 고친 것 2줄 이내.'].join('\n'));
+              after = await look(`확인${round}`);
+            }
           }
           const line = htmls.map((rel, i) => `${htmls.length > 1 ? `${path.basename(rel)} ` : ''}${visualLine(after === firstLook ? null : firstLook[i].res, after[i].res)}`).join(' / ');
           for (const a of after) {
@@ -1609,8 +1634,14 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
     }
   }
 
+  // v1.5 혼자 모드(대조군): "/혼자 …" 또는 "[혼자] …"로 보내면 팀 없이 Opus 한 명이 같은 도구·같은 예산으로 처음부터 끝까지 한다.
+  // Team AG 결과와 품질·사용량·시간을 같은 계량기로 비교하려는 것 (Claude 1:1과 같은 조건).
+  const soloMode = /^\s*(\/혼자|\[혼자\])/.test(String(text || '')) && people.solo;
   let targets;
-  if (room.kind === 'dm') targets = roomMembers.slice(0, 1);
+  if (soloMode) {
+    if (!room.memberIds.includes('solo')) { room.memberIds = [...room.memberIds, 'solo']; db.setRoomMembers(room.id, room.memberIds); broadcast('rooms', db.listRooms()); }
+    targets = [people.solo];
+  } else if (room.kind === 'dm') targets = roomMembers.slice(0, 1);
   else {
     // 사용자가 "@데이터팀 검토해줘"처럼 팀만 지목한 검토 요청은 팀장 검토 계획으로 보낸다 (팀 안에서 필요한 사람을 팀장이 고른다)
     const teamReview = !findMentions(text, roomMembers).length && findTeamCalls(text, Object.values(membersById())).length && wantsReviewPipeline(text, msg.attachments);
@@ -1626,6 +1657,7 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
   }
   const chain = newChain(roomId);
   if (budgetOverride) chain.budgetPp = budgetOverride;
+  if (soloMode) { chain.kind = 'solo'; chain.budgetPp = Math.round(chain.budgetPp * 1.5); } // Team AG의 '검토 + 시안'과 같은 예산
   meterCtx.enterWith({ chainId: chain.id }); // 토픽 공유·잼·협업도 이 요청의 사용량으로 센다
   if (room.kind === 'group') {
     // 단체방: 이 요청이 스레드가 된다. 팀원끼리의 대화는 스레드에, 최종 답은 채널에.
@@ -1686,6 +1718,12 @@ export function handleUserMessage(roomId, { text, attachments = [], threadId = n
         });
       });
     return { message: msg, jobs: [] };
+  }
+  if (soloMode) {
+    // 혼자 모드: 팀원을 부르지 않는다. 첨부 zip은 팀장과 같은 안내(목차·공용 자료)를 받는다.
+    const sz = zipBrief(room, msg.attachments || []);
+    const job = schedule(chain, people.solo, { reason: 'user', triggerId: msg.id, instruction: `[너에게 온 일 — 혼자 모드: 팀원을 부르지 않고 처음부터 끝까지 직접 한다]\n위 대화의 마지막 사용자 메시지(#${msg.id})를 처리하라. 맨 앞의 "/혼자"는 실험 표시이니 무시한다.${sz ? `\n\n${sz}` : ''}`, opts: { noDelegate: true, maxTurns: 60 } });
+    return { message: msg, jobs: job ? [publicJob(job)] : [] };
   }
   const zb = targets.length === 1 && targets[0].id === LEADER_ID ? zipBrief(room, msg.attachments || []) : '';
   const created = targets
@@ -1818,12 +1856,15 @@ async function runReviewPipeline(room, msg, chain) {
   const everyone = Object.values(people).filter((m) => m.id !== LEADER_ID && !m.hidden && m.id !== 'operator');
   const userTeams = findTeamCalls(String(msg.text || ''), everyone).map((c) => c.team);
   const staff = userTeams.length ? everyone.filter((m) => userTeams.some((t) => teamMembers(t, [m]).length)) : [...new Map([...roomMembers, ...everyone].filter((m) => m.id !== LEADER_ID && !m.hidden && m.id !== 'operator').map((m) => [m.id, m])).values()];
-  const maxPick = getPrefs().testMode ? TEST_MAX_MEMBERS : 6;
+  let maxPick = getPrefs().testMode ? TEST_MAX_MEMBERS : 6;
   note(`검토 방식: 서버가 자료를 모으고, 분야별 전문가가 한 번에 판단합니다 (팀장 계획 → 자료 묶음 → 분야별 검토 → 근거 대조·품질 검사 → 팀장 정리).`);
   chain.kind = 'review';
   { const est = estimateLine(wantsMakeAfterReview(request, reviewScope(request)) ? 'review_design' : 'review'); if (est) note(est); }
   // v1.1 요청 종류에 맞는 사람만: 디자인·UI 요청이면 디자인팀 + 프론트엔드 중심. 다른 분야는 사용자가 그 분야를 말했을 때만.
   const scope = reviewScope(request);
+  // v1.5 시안까지 만드는 요청이면 글 검토는 짧게: 2명(디자이너 + 프론트), 보고서 짧게 — 아낀 몫을 디자이너가 쓴다 (12/10: 검토가 57%를 씀)
+  const makeMode = wantsMakeAfterReview(request, scope);
+  if (makeMode) maxPick = Math.min(maxPick, 2);
 
   // 코드 지도 (스위치: prefs.codeMap) — 팀장은 전체 지도, 팀원은 자기 키워드에 맞춘 지도
   const useMap = getPrefs().codeMap !== false;
@@ -1888,7 +1929,7 @@ async function runReviewPipeline(room, msg, chain) {
   say(leader, [`검토를 이렇게 나눕니다.`, ...picks.map((p) => `@${callName(p.m)} — ${p.view}`), common ? `공통: ${common}` : ''].filter(Boolean).join('\n'));
 
   // ①-2 v1.4 현재 화면 캡처 (서버, AI 0) — 디자인 요청이면 홈·앱을 PC·모바일로 찍고 대비·넘침·잘린 글자를 잰다
-  const willMake = wantsMakeAfterReview(request, scope);
+  const willMake = makeMode;
   let nowShots = [];
   let visualText = '';
   if (scope.design && getPrefs().visualCheck !== false) {
@@ -1946,6 +1987,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
         ...(draft ? ['', '[네가 쓴 초안]', draft] : []),
         '',
         '[쓰는 법]',
+        ...(makeMode ? ['- 이 검토 바로 뒤에 디자이너가 시안을 만든다. 보고서는 2500자 이내로: 시안이 꼭 지킬 조건(대비·터치 크기·구조·남길 장점)과 고칠 곳만. 긴 설명·코드 예시·표는 쓰지 않는다.'] : []),
         '- 맨 앞에 "출시 전 꼭 할 일(P0)" 목록. 본문은 항목마다: 근거 위치(자료에 나온 파일:줄·화면·문구만) / 문제 / 개선안 / 우선순위 P0·P1·P2 / 공수 S·M·L.',
         '- 자료에서 확인한 것만 사실로 쓴다. 자료에 없는 것은 "추정" 또는 "확인 못 함"으로 적는다. 줄 번호를 지어내지 않는다.',
         '- P0는 "확인된, 출시를 막는 결함"만. 운영 설정을 확인하라는 항목은 P0에 넣지 말고 "출시 전 점검" 목록에 따로 적는다. 항목마다 [확인됨] 또는 [확인 필요]를 붙인다.',
@@ -1964,7 +2006,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
     const unknownNames = unseenNames(base, z.dir, counterNames(report), pack);
     // v1.1 두 번째 호출은 필요할 때만: 더 볼 원본을 2곳 이상 청했거나, "확인 못 함" 이름 중 원본에 실제로 있는 것이 2개 이상일 때
     const askN = more.split('\n').filter((x) => x.replace(/^[-*\s]+/, '').trim()).length;
-    if ((askN >= 2 || unknownNames.length >= 2) && !chain.stopped) {
+    if (!makeMode && (askN >= 2 || unknownNames.length >= 2) && !chain.stopped) {
       const asks = more.split('\n').map((x) => x.replace(/^[-*\s]+/, '').trim()).filter(Boolean).slice(0, 5);
       const ranges = asks.filter((x) => /(\.[A-Za-z]{1,5}|(^|\/)_[\w.-]+)\s*[:#L ]\s*\d/.test(x));
       const kws = asks.filter((x) => !ranges.includes(x)).map((x) => x.replace(/[`"']/g, ''));
@@ -1980,9 +2022,9 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
     // ④ 근거 대조(AI 0) + 품질 검사(가벼운 모델) → 필요하면 한 번 보완 (역시 도구 없이)
     job.act('근거 대조·품질 검사 중');
     let refs = verifyRefs(base, report);
-    let qc = await qualityCheck({ member: p.m, brief, content: report, numbers: refLine(refs), field: reviewField(p.m) });
+    let qc = makeMode ? { pass: true, issues: [], score: '' } : await qualityCheck({ member: p.m, brief, content: report, numbers: refLine(refs), field: reviewField(p.m) }); // v1.5 시안 모드는 품질 검사 생략 (보고서는 디자이너용 조건 목록)
     let revised = false;
-    if (needsRevision(qc, needsRefFix(refs)) && !chain.stopped) {
+    if (!makeMode && needsRevision(qc, needsRefFix(refs)) && !chain.stopped) {
       job.act('품질 검사 결과로 한 번 보완 중');
       const fb = ['[품질 검사 결과 — 한 번만 고친다]', ...(qc.issues || []).map((x) => `- ${x}`), ...refFeedback(refs), '지적된 것만 고쳐 보고서 전체를 다시 쓴다. 맨 끝에 "보완한 점:" 1~3줄.'].join('\n');
       report = String((await write(fb, report)).text || report);
@@ -2056,7 +2098,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
       if (join.length) { room.memberIds = [...room.memberIds, ...join.map((m) => m.id)]; db.setRoomMembers(room.id, room.memberIds); broadcast('rooms', db.listRooms()); }
       chain.kind = 'review_design';
       chain.budgetPp = Math.round((chain.budgetPp || requestBudgetPp()) * 1.5); // v1.4.1 검토 + 시안은 일이 두 개라 예산 1.5배
-      note(`검토 결론을 바탕으로 ${callName(maker)} 님이 시안을 만듭니다${critics.length ? ` (점검: ${critics.map(callName).join(', ')})` : ''}.`);
+      note(`검토 결론을 바탕으로 디자인 스튜디오가 시안을 만듭니다 (대표: ${callName(maker)}).`);
       const brief = [
         `사용자 요청: ${request}`,
         '',
@@ -2280,6 +2322,32 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
 const MAKER_MODEL = 'opus';
 const CRITIC_MODEL = 'haiku';
 const FINAL_GUARANTEE_PP = 5; // 마지막 다듬기 몫 (Pro %p)
+// ═══════════════════════════════════════════════════════════════════════════
+// v1.5 디자인 스튜디오 — "만드는 1명"을 다시 짰다 (12/10 진단: 시드 없음·예산 3%p·보고 고치기 0 → 평균적인 AI 화면)
+//   ① 컨셉 카드: 디자이너 2~3명이 무작위 시드로 서로 다른 컨셉을 글+와이어로 싸게(Sonnet, 도구 없음)
+//   ② 고르기: 팀장이 브리프에 가장 맞는 카드를 고른다 (사용자에게 묻지 않는다)
+//   ③ 만들기: 대표 디자이너(Opus)가 고른 컨셉 + 서버가 넣어 준 재료(취향·AI티 피하기·원칙·재료함)로 충분한 예산을 받아 끝까지 만든다
+//   ④ 보고 고치기: 서버가 찍은 캡처를 보고 같은 대화에서 최대 2번 고친다 (한 번마다 몫을 보장)
+//   ⑤ 점검 1명(Haiku) → ⑥ 마지막 다듬기 (몫 보장)
+// ═══════════════════════════════════════════════════════════════════════════
+const STUDIO = { cards: 3, buildShare: 0.35, buildMin: 10, buildMax: 22, fixPp: 4, fixRounds: 2 }; // 만들기 몫 상한 22%p: 1:1 추정(약 30%p 전체)의 1.3배 안에 들도록
+function designMaterials(kind, { full = true } = {}) { // full=false: 컨셉 카드용 (짧게)
+  const rd = (f, n) => { try { return capText(fs.readFileSync(path.join(LIBRARY_DIR, 'design', f), 'utf8').trim(), n); } catch { return ''; } };
+  const heads = (f, n) => { try { return capText(fs.readFileSync(path.join(LIBRARY_DIR, 'design', f), 'utf8').split('\n').filter((l) => /^#{1,3} /.test(l)).join('\n'), n); } catch { return ''; } };
+  return [
+    ['[대표님 취향 — 고른 요소는 빼지 않는다]', rd('사용자_취향.md', 2500)],
+    ['[AI티 피하기 — 이런 기본값을 쓰지 않는다]', rd('AI티_피하기.md', 3500)],
+    kind === 'ui' ? ['[제품 UI 원칙]', rd('제품UI_원칙.md', 3000)] : ['[표현 레시피 목차 — 필요한 절만 Read로 연다]', heads('표현_레시피.md', 1500)],
+    ['[재료함 — CSS 밖의 재료(그림·사진·아이콘·움직임)]', rd('재료함.md', 2500)],
+    ['[Frontend Design 원칙 — Anthropic frontend-design 스킬 원문(Apache-2.0, library/design/frontend-design). 이 원칙대로 계획 → 브리프와 대조 → 만들기 → 스스로 비평]', full ? rd('frontend-design/SKILL.md', 9500).replace(/^---[\s\S]*?---\s*/, '') : ''],
+  ].filter(([, t]) => t).map(([h, t]) => `${h}\n${t}`).join('\n\n');
+}
+function cardBrief(brief) { return brief.length > 4000 ? `${brief.slice(0, 4000)}…` : brief; }
+export function parsePick(text, n) {
+  const m = String(text || '').match(/선택\s*[:：]?\s*(?:카드\s*)?([1-9])/) || String(text || '').match(/카드\s*([1-9])/);
+  const k = m ? Number(m[1]) : 1;
+  return Math.min(Math.max(1, k), Math.max(1, n));
+}
 export async function runDesignMaker(roomId, { designers, brief, chain, finalInternal = false, finalPhase = null, kind = designKind(brief) }) {
   const isUI = kind === 'ui';
   const room = db.getRoom(roomId);
@@ -2288,29 +2356,86 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
   const stamp = reserveJamStamp(roomId, base);
   const before = { calls: chain.calls || 0, tokens: chain.tokens || 0 };
   const [maker, ...others] = designers;
-  const critics = others.slice(0, 2);
+  const people = membersById();
+  const leader = people[LEADER_ID];
   const exists = (rel) => fs.existsSync(path.join(base, rel));
   const finalHtml = `${OUTPUTS_DIR}/최종_디자인_${stamp}.html`;
-  jamThreadNote(roomId, chain.threadId, `디자인: ${callName(maker)}이(가) 끝까지 만들고 → 서버가 PC·모바일 화면을 찍어 재고 → ${critics.length ? `${critics.map(callName).join(', ')}이(가) 캡처를 보고 짧게 점검 → ` : ''}마지막 1회 다듬습니다.`);
   const common = { internal: true, noTranscript: true, fresh: true, noSession: true, chain };
-  const taste = path.join(LIBRARY_DIR, 'design', '사용자_취향.md');
+  const total = () => chain.budgetPp || requestBudgetPp();
+  const left = () => total() - chainUsage(chain.id).pp;
+  const materials = designMaterials(kind);
+  const cardMaterials = `[피해야 할 AI 디자인 기본값 — frontend-design 스킬 요약]\n${(() => { try { const t = fs.readFileSync(path.join(LIBRARY_DIR, 'design', 'frontend-design', 'SKILL.md'), 'utf8'); const a = t.indexOf('For calibration'); const b = t.indexOf('All traits are legitimate'); return a > 0 && b > a ? t.slice(a, b).trim() : ''; } catch { return ''; } })()}\n\n${designMaterials(kind, { full: false })}`;
+
+  // ① 컨셉 카드 (싸게, 서로 다르게)
+  // 카드는 디자이너들이 만든다 (프론트엔드 등은 점검만). 방에 없는 디자이너도 불러온다.
+  const isDesigner = (m) => m && (m.capabilities || []).includes('shot') && /designer/.test(`${m.id} ${m.base || ''}`) && !m.hidden;
+  const cardMakers = [...new Map([maker, ...others.filter(isDesigner), ...Object.values(people).filter(isDesigner)].map((m) => [m.id, m])).values()].slice(0, STUDIO.cards);
+  while (cardMakers.length < 2) cardMakers.push(maker); // 디자이너가 1명뿐이면 같은 사람이 다른 시드로 2장
+  const joinIds = cardMakers.map((m) => m.id).filter((id) => !room.memberIds.includes(id));
+  if (joinIds.length) { room.memberIds = [...room.memberIds, ...new Set(joinIds)]; db.setRoomMembers(room.id, room.memberIds); broadcast('rooms', db.listRooms()); }
+  jamThreadNote(roomId, chain.threadId, `디자인 스튜디오: ① ${cardMakers.map(callName).join(', ')}이(가) 서로 다른 시드로 컨셉 카드를 만들고 → ② 팀장이 고르고 → ③ ${callName(maker)}이(가) 끝까지 만든 뒤 → ④ 서버 캡처를 보고 최대 ${STUDIO.fixRounds}번 고치고 → ⑤ 점검 → ⑥ 마지막 다듬기.`);
+  const cardText = (seed) => [
+    '[컨셉 카드 — 도구 없이, 글과 와이어로만. 시안은 아직 만들지 않는다]',
+    '[브리프]', cardBrief(brief), '',
+    seed, '',
+    cardMaterials ? `[참고 재료]\n${capText(cardMaterials, 6500)}\n` : '',
+    '[쓸 것 — 이 형식 그대로, 25줄 이내]',
+    '방향 이름:',
+    '한 줄 컨셉: (이 제품·이 사용자에게 왜 이 방향인가)',
+    '은유·주인공: (화면에서 가장 먼저 보일 것 하나)',
+    '팔레트: 바탕 #… / 면 #… / 글자 #… / 포인트 #… / 보조 #… (글자와 바탕 대비 4.5:1 이상)',
+    '글꼴: 제목 … / 본문 … (Google Fonts)',
+    '레이아웃: 한 문장 + ASCII 와이어 12줄 이내',
+    '기억에 남을 한 가지: (서명 디테일)',
+    '피하는 기본값: (AI티 피하기 목록 중 이 컨셉이 피하는 것 2개)',
+  ].filter((x) => x !== '').join('\n');
+  const cards = await Promise.all(cardMakers.map((d) => runTask(roomId, d.id, cardText(conceptSeedNote(isUI ? 'ui' : 'promo')), { ...common, phase: 'jam', jam: 'card', model: 'sonnet', effort: 'medium', noTools: true, maxTurns: 2, noVisual: true })));
+  if (chain.stopped) return { ok: false, text: '', files: [] };
+  const good = cards.map((c, i) => ({ who: cardMakers[i], text: String(c.text || '').trim() })).filter((c) => c.text.length > 80);
+  let chosen = good[0] || null;
+  let pickWhy = '';
+  // ② 팀장이 고른다 (도구 없이 한 번)
+  if (good.length > 1 && leader) {
+    const r = await ask({
+      cwd: base,
+      systemPrompt: buildSystemPrompt(leader, { stageNote: '' }),
+      model: leaderChatModel(),
+      effort: 'low',
+      tools: [],
+      memberId: leader.id,
+      memberName: leader.name,
+      message: [
+        '[컨셉 고르기 — 편집장으로서 한 장을 고른다. 사용자에게 묻지 않는다]',
+        '[브리프]', cardBrief(brief), '',
+        ...good.map((c, i) => `--- 카드 ${i + 1} (${callName(c.who)})\n${capText(c.text, 2500)}`), '',
+        '기준: 브리프의 목적에 맞는가 / 흔한 AI 디자인과 다른가(개성) / 이 제품의 사용자가 매일 써도 편한가 / 만들 수 있는가.',
+        '답 형식(5줄 이내): 첫 줄 "선택: 카드 N" → 이유 2줄 → 다른 카드에서 가져올 좋은 점 1줄(있으면).',
+      ].join('\n'),
+    }).catch(() => null);
+    const k = parsePick(r?.text, good.length);
+    chosen = good[k - 1];
+    pickWhy = String(r?.text || '').trim().split('\n').slice(0, 5).join('\n');
+  }
+  if (chosen) jamThreadNote(roomId, chain.threadId, `컨셉 카드 ${good.length}장 중 고른 것 — ${callName(chosen.who)}:\n${capText(chosen.text, 1500)}${pickWhy ? `\n\n팀장: ${capText(pickWhy, 500)}` : ''}`);
+
+  // ③ 만들기 (충분한 예산 + 재료를 처음부터 쥐여 준다)
+  const buildPp = Math.min(STUDIO.buildMax, Math.max(STUDIO.buildMin, Math.round(total() * STUDIO.buildShare)));
   const makeText = [
     '[디자인 — 너 혼자 끝까지 만든다]',
-    '[브리프]',
-    brief,
-    '',
+    '[브리프]', brief, '',
     ...(isUI ? [UI_JAM_NOTE, ''] : []),
+    chosen ? `[고른 컨셉 — 이 방향으로 만든다. 팀장 의견이 있으면 반영]\n${chosen.text}${pickWhy ? `\n팀장: ${pickWhy}` : ''}\n` : '',
+    materials ? `[서버가 넣어 준 재료 — 따로 찾아 읽지 않아도 된다]\n${materials}\n` : '',
     '[할 일]',
-    `0. ${taste} 가 있으면 먼저 읽는다. 사용자가 고른 요소는 빼지 않는다.`,
-    '1. 브리프에 나온 기존 화면·첨부·원본이 있으면 필요한 부분만 본다. 기존 디자인 변수(색·글꼴)가 있으면 그 체계를 따른다.',
-    `2. 컨셉의 주인공 표현 언어(일러스트·실사·캐릭터·3D·모션·타이포·콜라주 — ${path.join(LIBRARY_DIR, 'design', '재료함.md')} 0번 표)를 하나 정하고, 그 재료(Canva 이미지 생성·사진 찾기·DiceBear·GSAP·three.js 등)를 실제로 쓴다. 색만 바꾼 화면은 컨셉이 아니다.`,
-    `   ${finalHtml} 하나로 완성한다. 방향은 하나만, 끝까지 다듬는다 (대안 여러 개를 만들지 않는다). 글꼴은 제목 1 + 본문 1, 색은 바탕·글자·포인트를 정해 일관되게.`,
-    isUI ? '   제품 UI다: 실제 데이터로 핵심 화면 2~3개(메인 + 상세/목록 + 빈 상태 등). 모바일 390px에서도 넘치지 않게.' : '   웹이면 첫 화면 + 핵심 섹션, PPT·카드뉴스면 전 장면.',
-    '   맨 위 주석에 방향 이름·정보 구조(무엇을 어디에 왜)·팔레트(HEX)·글꼴을 적는다.',
-    '3. 캡처는 하지 않는다 — 저장하면 서버가 PC·모바일로 찍고 대비·넘침·잘린 글자를 재서 돌려준다. 그걸 보고 한 번 고친다.',
-    '4. 답변 6줄 이내: 방향 이름, 핵심 의도, 브리프의 성공 기준을 어떻게 채웠는지, 스스로 아쉬운 점 1개.',
-  ].join('\n');
-  const made = await runTask(roomId, maker.id, makeText, { ...common, phase: 'jam', jam: 'make', model: MAKER_MODEL, effort: 'high', maxTurns: 30, expectFiles: [finalHtml] });
+    '1. 브리프에 나온 기존 화면·원본이 있으면 필요한 부분만 본다(큰 파일은 Grep으로 찾아 그 부분만). 기존 브랜드(로고·주색)는 지킨다.',
+    `2. 먼저 ${finalHtml} 맨 위 주석에 설계를 적는다: 방향 이름 · 팔레트(HEX) · 글꼴 · 글자 크기 단계 · 간격 단위 · 레이아웃(무엇을 어디에 왜). 그 설계가 "누가 만들어도 나올 평균값"이면 고른 컨셉 쪽으로 다시 고친다.`,
+    `3. ${finalHtml} 하나로 완성한다. 방향은 고른 컨셉 하나. 실제 내용(실제 곡 이름·실제 문구)으로 채우고, 서명 디테일 하나에 힘을 몰아 준다. 나머지는 조용하게.`,
+    isUI ? '   제품 UI: 핵심 화면 2~3개(메인 + 상세/설정 + 빈 상태 등). 모바일 390px에서 넘치지 않게, 누르는 곳 44px 이상.' : '   웹이면 첫 화면 + 핵심 섹션, PPT·카드뉴스면 전 장면.',
+    '   그림·사진·아이콘이 필요하면 재료함의 재료(Canva 이미지 생성·사진 도구·아이콘 세트)를 실제로 쓴다. 이모지를 아이콘 대신 쓰지 않는다.',
+    '4. 캡처는 하지 않는다 — 저장하면 서버가 PC·모바일로 찍고 대비·넘침·잘린 글자를 재서 돌려준다. 그걸 보고 고친다.',
+    '5. 답변 6줄 이내: 방향 이름, 핵심 의도, 브리프의 성공 기준을 어떻게 채웠는지, 스스로 아쉬운 점 1개.',
+  ].filter((x) => x !== '').join('\n');
+  const made = await runTask(roomId, maker.id, makeText, { ...common, phase: 'jam', jam: 'make', model: MAKER_MODEL, effort: 'high', maxTurns: 40, expectFiles: [finalHtml], guaranteePp: buildPp, minPp: buildPp, fixPp: STUDIO.fixPp, visualRounds: STUDIO.fixRounds });
   if (chain.stopped) return { ok: false, text: '', files: [] };
   if (!exists(finalHtml)) {
     const why = `${callName(maker)}이(가) 디자인 파일(${finalHtml})을 만들지 못했습니다.${made.text ? ` 답: ${String(made.text).slice(0, 300)}` : ''}`;
@@ -2320,39 +2445,34 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
   const shots = made.visual?.shots || [];
   const issues = made.visual?.issues || [];
 
-  // 점검 (싸게): 캡처를 보고 점검표로 짧게 — v1.4.1 남은 예산이 마지막 다듬기 몫보다 적으면 점검을 줄인다
+  // ⑤ 점검 1명 (싸게) — 남은 예산이 마지막 다듬기 몫보다 적으면 건너뛴다
+  const critic = [...others, ...cardMakers].find((m) => m.id !== maker.id && isDesigner(m)) || others[0];
   let critiques = [];
-  const left = (chain.budgetPp || requestBudgetPp()) - chainUsage(chain.id).pp;
-  const critBudgetCut = left < FINAL_GUARANTEE_PP + 2 * critics.length;
-  if (critBudgetCut && critics.length) jamThreadNote(roomId, chain.threadId, `남은 사용량(약 ${Math.max(0, left).toFixed(1)}%p)을 마지막 다듬기에 남기려고 점검을 ${left < FINAL_GUARANTEE_PP + 2 ? '건너뜁니다' : '1명으로 줄입니다'}.`);
-  const useCritics = critBudgetCut ? (left < FINAL_GUARANTEE_PP + 2 ? [] : critics.slice(0, 1)) : critics;
-  if (useCritics.length) {
-    const crit = await Promise.all(useCritics.map((c) => runTask(roomId, c.id, [
+  if (critic && left() >= FINAL_GUARANTEE_PP + 2) {
+    const r = await runTask(roomId, critic.id, [
       '[디자인 점검 — 만든 사람이 아니라 보는 사람으로, 짧게]',
-      '브리프:',
-      brief.length > 1500 ? `${brief.slice(0, 1500)}…` : brief,
-      '',
+      '브리프:', cardBrief(brief), '',
+      chosen ? `고른 컨셉(이대로 만들었는지 본다):\n${capText(chosen.text, 1200)}` : '',
       `${callName(maker)}이(가) 만든 시안의 서버 캡처를 Read로 직접 연다:`,
-      ...(shots.length ? shots.map((r) => `- ${r}`) : [`- ${finalHtml} (캡처 없음 — HTML을 읽는다)`]),
-      issues.length ? `서버가 잰 남은 문제: ${issues.slice(0, 6).join(' / ')}` : '',
+      ...(shots.length ? shots.map((r2) => `- ${r2}`) : [`- ${finalHtml} (캡처 없음 — HTML을 읽는다)`]),
+      issues.length ? `서버가 잰 남은 문제: ${issues.slice(0, 6).join(' / ')}` : '서버가 잰 수치에는 남은 문제가 없다.',
       '',
-      isUI ? '점검표: [편리한가] 흐름이 짧은가·정보를 찾기 쉬운가·상태가 보이는가 (1~5) / [예쁜가] 정돈·위계·리듬·디테일 (1~5) / [브리프] 성공 기준을 채웠나 (1~5).'
+      isUI ? '점검표: [편리한가] 흐름·찾기 쉬움·상태 표시 (1~5) / [예쁜가] 정돈·위계·리듬·디테일 (1~5) / [컨셉] 고른 컨셉이 살아 있나 (1~5) / [AI티] 흔한 AI 화면 같은가(번호 매긴 제목·같은 카드 반복·이모지 아이콘 등) (1~5, 낮을수록 AI티).'
         : '점검표: 첫인상·위계 / 가독성 / 브리프 적합 / 개성(흔한 AI 디자인 같지 않은가) (각 1~5).',
-      '그다음 "꼭 고칠 것" 최대 3개: 화면의 어디(위치)를, 어떻게(구체적 값·방향). 취향 차이는 쓰지 않는다. 마지막에 "지킬 것" 1개.',
-      '전체 10줄 이내.',
-    ].filter(Boolean).join('\n'), { ...common, phase: 'jam', jam: 'critique', model: CRITIC_MODEL, effort: 'low', tools: ['Read'], maxTurns: 6 })));
+      '그다음 "꼭 고칠 것" 최대 3개: 화면의 어디를, 어떻게(구체적 값·방향). 취향 차이는 쓰지 않는다. 마지막에 "지킬 것" 1개. 전체 10줄 이내.',
+    ].filter(Boolean).join('\n'), { ...common, phase: 'jam', jam: 'critique', model: CRITIC_MODEL, effort: 'low', tools: ['Read'], maxTurns: 6 });
     if (chain.stopped) return { ok: false, text: '', files: [] };
-    critiques = useCritics.map((c, i) => ({ name: c.name, text: crit[i].text || '' })).filter((c) => c.text.trim());
-  }
+    if (String(r.text || '').trim()) critiques = [{ name: critic.name, text: String(r.text) }];
+  } else if (critic) jamThreadNote(roomId, chain.threadId, `남은 사용량(약 ${Math.max(0, left()).toFixed(1)}%p)을 마지막 다듬기에 남기려고 점검을 건너뜁니다.`);
 
-  // 마지막 1회 다듬기 (대표, 서버가 다시 재지만 고치기 반복은 하지 않는다)
+  // ⑥ 마지막 다듬기 (몫 보장, 서버가 다시 재지만 고치기 반복은 하지 않는다)
   const finalText = [
     '[디자인 — 마지막 다듬기 1회]',
-    `네 시안: ${finalHtml}`,
-    ...(shots.length ? ['서버 캡처:', ...shots.map((r) => `- ${r}`)] : []),
+    `네 시안: ${finalHtml} (새 대화라서 고치기 전에 고칠 부분을 먼저 Read로 연다)`,
+    ...(shots.length ? ['서버 캡처:', ...shots.map((r2) => `- ${r2}`)] : []),
     issues.length ? `서버가 잰 남은 문제: ${issues.slice(0, 8).join(' / ')}` : '서버가 잰 수치에는 남은 문제가 없다.',
     '',
-    critiques.length ? '점검 의견:' : '(점검 의견 없음)',
+    critiques.length ? '점검 의견:' : '(점검 의견 없음 — 캡처를 보고 스스로 가장 어색한 곳 1~2개를 고친다)',
     ...critiques.map((c) => `--- ${c.name}\n${c.text.slice(0, 1200)}`),
     '',
     '[할 일] "꼭 고칠 것" 중 맞는 지적과 서버가 잰 남은 문제만 Edit로 고친다. 방향을 바꾸거나 새로 만들지 않는다. 동의하지 않는 지적은 이유를 한 줄로 적는다.',
@@ -2368,7 +2488,7 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     maxTurns: 14,
     expectFiles: [finalHtml],
     noVisualFix: true,
-    guaranteePp: FINAL_GUARANTEE_PP, // v1.4.1 마지막 다듬기는 예산이 바닥나도 끝낸다
+    guaranteePp: FINAL_GUARANTEE_PP,
     minPp: FINAL_GUARANTEE_PP,
   });
   const files = [fileInfo(base, finalHtml)].filter(Boolean);
@@ -2378,6 +2498,7 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     message: fin.message,
     files,
     finalHtml: exists(finalHtml) ? finalHtml : null,
+    concept: chosen?.text || '',
     usage: { calls: (chain.calls || 0) - before.calls, tokens: (chain.tokens || 0) - before.tokens },
   };
 }

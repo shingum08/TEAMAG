@@ -30,7 +30,8 @@ const DEFAULTS = {
   customerPanel: true, // 마케팅·콘텐츠 결과물에 가상 고객 3명의 반응을 붙인다 (Haiku 1회, 사전 거르기용)
   qualityGate: true, // 리서치·기획·마케팅·콘텐츠·BM 결과물을 점검표와 숫자 검증으로 검사하고, 크게 빠지면 한 번 고치게 한다
   canva: true, // Canva 능력이 있는 팀원에게 Canva 도구를 붙인다 (9_Canva_연결.bat으로 로그인 필요)
-  figma: true, // Figma 능력이 있는 팀원에게 Figma 도구를 붙인다 (10_Figma_연결.bat으로 로그인 필요)
+  figma: true,
+  penpot: true, // v1.5 Penpot(오픈소스 디자인 도구) — 18_Penpot_연결.bat으로 주소(키)를 넣었을 때만 디자이너에게 붙는다 // Figma 능력이 있는 팀원에게 Figma 도구를 붙인다 (10_Figma_연결.bat으로 로그인 필요)
   markitdown: true, // 문서 첨부(PDF·Word·Excel·PPT)를 Markdown으로 바꿔 팀원에게 준다 (MarkItDown, 16_문서도구_설치.bat)
   codeMap: true, // zip 검토 때 파일별 함수 구조(코드 지도)를 자료 묶음에 붙인다
   aiProvider: 'claude', // 'claude' = 이 PC의 Claude 로그인 또는 Claude API 키, 'gemini' = 무료 체험판 (Gemini 무료 등급만, 유료 호출 잠금)
@@ -74,7 +75,7 @@ export function setPrefs(patch = {}) {
   if (['opus', 'sonnet', 'fable'].includes(patch.leaderModel)) next.leaderModel = patch.leaderModel;
   if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.leaderEffort)) next.leaderEffort = patch.leaderEffort;
   if (['haiku', 'sonnet'].includes(patch.topicModel)) next.topicModel = patch.topicModel;
-  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'memberOpus', 'explorer', 'testMode', 'visualCheck', 'leaderPreset', 'roomMemory', 'reviewThenMake']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
+  for (const key of ['topicShare', 'crossComments', 'qualityGate', 'customerPanel', 'canva', 'figma', 'penpot', 'memberOpus', 'explorer', 'testMode', 'visualCheck', 'leaderPreset', 'roomMemory', 'reviewThenMake']) if (typeof patch[key] === 'boolean') next[key] = patch[key];
   ensureFolders();
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
   cache = next;

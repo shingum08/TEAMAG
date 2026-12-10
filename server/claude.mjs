@@ -18,6 +18,7 @@ const CAPABILITY_TOOLS = {
   shot: ['Bash'], // 화면 캡처 스크립트만 (orchestrator가 다른 명령은 막는다)
   canva: ['Bash'], // Canva 도구는 MCP로 붙고, Bash는 Canva 내보내기 파일 내려받기 스크립트만
   figma: [], // Figma 도구는 MCP로 붙는다
+  penpot: [], // v1.5 Penpot(오픈소스 디자인 도구) — MCP로 붙는다
   video: ['Bash'], // 영상 도구 스크립트(tools/video.mjs)만 (orchestrator가 다른 명령은 막는다)
 };
 
@@ -27,6 +28,14 @@ export const CANVA_MCP = { canva: { type: 'http', url: 'https://mcp.canva.com/mc
 // Figma: 10_Figma_연결.bat으로 한 번 로그인. 캔버스에 직접 그리기는 Figma 유료 플랜(Professional 이상)의 편집 권한이 필요하다.
 export const FIGMA_MCP = { figma: { type: 'http', url: 'https://mcp.figma.com/mcp' } };
 export const DESIGN_MCP = { ...CANVA_MCP, ...FIGMA_MCP };
+// v1.5 Penpot — 피그마를 대신하는 오픈소스 디자인 도구 (MPL 2.0). 공식 원격 MCP: https://<도메인>/mcp/stream (공식 서비스 design.penpot.app)
+// 키 방식: Penpot 계정 → Integrations → MCP Server에서 만든 키가 들어간 서버 주소(userToken)를 data/keys.json의 penpot에 둔다 (18_Penpot_연결.bat).
+// 직접 설치한 Penpot이면 그 도메인의 주소를 넣는다. 로컬 모드(npx @penpot/mcp, http://localhost:4401/mcp)도 같은 칸에 넣으면 된다.
+export function penpotMcp() {
+  const url = String(getDataKeys().penpot || '').trim();
+  if (!/^https?:\/\//.test(url)) return {};
+  return { penpot: { type: 'http', url } };
+}
 
 // ---- 데이터 도구 (공공·공식 원천 데이터) — 11_데이터_연결.bat에서 받은 키를 data/keys.json에 둔다 ----
 //  law: 법제처 국가법령정보 (법령·판례·해석례) — korean-law-mcp
@@ -148,6 +157,7 @@ function describeActivity(name, input = {}) {
   const file = (p) => (p ? path.basename(String(p)) : '');
   if (String(name).startsWith('mcp__canva__')) return `Canva: ${String(name).slice(12).replace(/[-_]/g, ' ')}`;
   if (String(name).startsWith('mcp__figma__')) return `Figma: ${String(name).slice(12).replace(/[-_]/g, ' ')}`;
+  if (String(name).startsWith('mcp__penpot__')) return `Penpot: ${String(name).slice(13).replace(/[-_]/g, ' ')}`;
   const dm = String(name).match(/^mcp__(law|dart|kosis)__(.+)$/);
   if (dm) return `${DATA_LABEL[dm[1]]} 조회: ${dm[2].replace(/[-_]/g, ' ')}`;
   switch (name) {
