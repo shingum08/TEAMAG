@@ -227,6 +227,37 @@ function serveDir(root) {
   return new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(0, '127.0.0.1', () => resolve({ port: srv.address().port, close: () => srv.close() })); });
 }
 
+// v1.6.6 HTML 파일을 브라우저로 열어 식 하나를 돌리고 결과를 돌려준다 (Penpot 옮기기용 레이어 뽑기 등, AI 0)
+export async function evalPage(base, rel, expression, { width = 1440, height = 900, waitMs = 1200 } = {}) {
+  const browser = findBrowser();
+  if (!browser || typeof WebSocket !== 'function') throw new Error('브라우저가 없습니다');
+  let b, web, tab, c;
+  try {
+    b = await launch(browser);
+    web = await serveDir(base);
+    const url = `http://127.0.0.1:${web.port}/${rel.split(path.sep).join('/').split('/').map(encodeURIComponent).join('/')}`;
+    for (const method of ['PUT', 'GET']) { try { const r = await fetch(`http://127.0.0.1:${b.port}/json/new?about:blank`, { method }); if (r.ok) { tab = await r.json(); break; } } catch { /* 다음 */ } }
+    if (!tab?.webSocketDebuggerUrl) throw new Error('새 탭을 열지 못했습니다');
+    c = await cdp(tab.webSocketDebuggerUrl);
+    await c.send('Page.enable');
+    await c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await c.send('Emulation.setLocaleOverride', { locale: 'ko-KR' }).catch(() => null);
+    await c.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }).catch(() => null);
+    const loaded = c.once('Page.loadEventFired', 15000);
+    await c.send('Page.navigate', { url });
+    await loaded;
+    await c.send('Runtime.evaluate', { expression: 'document.fonts && document.fonts.ready.then(()=>1)', awaitPromise: true, timeout: 5000 }).catch(() => null);
+    await sleep(waitMs);
+    const ev = await c.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (ev?.exceptionDetails) throw new Error(ev.exceptionDetails.exception?.description || '식 실행 오류');
+    return ev?.result?.value;
+  } finally {
+    try { c?.close(); } catch { /* 끝 */ }
+    b?.cleanup();
+    web?.close();
+  }
+}
+
 // HTML 파일(방 폴더 기준 경로) 하나를 PC·모바일로 찍고 잰다.
 // 돌려주는 값: { ok, shots: [{key, rel, metrics}], error }
 export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '', query = '', mobile = true } = {}) {

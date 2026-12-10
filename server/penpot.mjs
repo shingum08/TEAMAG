@@ -68,3 +68,20 @@ export function penpotLive() {
   if (penpotUrl() && (!last.state || Date.now() - last.at > CACHE_MS)) penpotStatus().catch(() => null);
   return last.state;
 }
+
+// v1.6.6 한 번 연결해서 도구를 여러 번 부르는 세션 (서버가 직접 그릴 때)
+export async function penpotRpcSession() {
+  const url = penpotUrl();
+  if (!url) throw new Error('Penpot 키 없음');
+  const init = await rpc(url, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'teamag-export', version: '1.6' } } }, null, 15000);
+  if (init.status !== 200 || !init.msg?.result) throw new Error(`Penpot 연결 실패 (${init.status})`);
+  await rpc(url, { jsonrpc: '2.0', method: 'notifications/initialized' }, init.sid).catch(() => null);
+  let id = 10;
+  return {
+    async tool(name, args, ms = 120000) {
+      const r = await rpc(url, { jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }, init.sid, ms);
+      if (r.msg?.error) throw new Error(r.msg.error.message || 'Penpot 오류');
+      return r.msg?.result || null;
+    },
+  };
+}

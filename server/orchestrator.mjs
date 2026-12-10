@@ -12,6 +12,7 @@ import { getPrefs, freeMode } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
 import { designSeedNote, conceptSeedNote } from './designSeed.mjs';
 import { penpotStatus, penpotLive, penpotUrl } from './penpot.mjs';
+import { exportToPenpot } from './penpotExport.mjs';
 import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
@@ -2439,11 +2440,39 @@ function stampCreditsInHtml(base, rel, lines) {
   try {
     const abs = path.join(base, rel);
     let html = fs.readFileSync(abs, 'utf8');
-    if (html.includes('<!-- 출처 (CanAG)')) return;
     const block = `\n<!-- 출처 (CanAG)\n${lines.map((l) => `  ${l.replace(/--/g, '—')}`).join('\n')}\n-->\n`;
+    if (html.includes('<!-- 출처 (CanAG)')) { fs.writeFileSync(abs, html.replace(/\n?<!-- 출처 \(CanAG\)[\s\S]*?-->\n?/, block), 'utf8'); return; } // v1.6.6 있으면 새 표기로 바꿈
     html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${block}</body>`) : html + block;
     fs.writeFileSync(abs, html, 'utf8');
   } catch { /* 건너뜀 */ }
+}
+
+// v1.6.6 출처의 글꼴 줄을 "실제로 쓴 글꼴"에 맞춘다 — 분위기 카드가 제안한 글꼴을 디자이너가 안 쓰고 바꾸는 일이 있다
+// (12/10 15:38 악보대: 카드 Orbitron·Rajdhani → 실제 Fraunces·Noto Sans KR). 서버가 HTML을 읽어 확인 (AI 0)
+const GENERIC_FONTS = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[a-z-]+|inherit|initial|unset|-apple-system|blinkmacsystemfont|var\(.*)$/i;
+export function fontsInHtml(html) {
+  const found = new Set();
+  for (const m of String(html).matchAll(/family=([^&"'>\s]+)/g)) for (const f of decodeURIComponent(m[1]).split('|')) { const n = f.split(':')[0].replace(/\+/g, ' ').trim(); if (n) found.add(n); }
+  for (const m of String(html).matchAll(/font-family\s*:\s*([^;}{]+)/gi)) for (const f of m[1].split(',')) { const n = f.replace(/!important/i, '').replace(/["']/g, '').trim(); if (n && !GENERIC_FONTS.test(n) && n.length < 40) found.add(n); }
+  for (const m of String(html).matchAll(/--[\w-]*font[\w-]*\s*:\s*([^;}{]+)/gi)) for (const f of m[1].split(',')) { const n = f.replace(/["']/g, '').trim(); if (n && !GENERIC_FONTS.test(n) && n.length < 40) found.add(n); }
+  return [...found];
+}
+function fitCreditFonts(base, creditRel, htmlRel, lines) {
+  if (!creditRel || !lines?.length) return lines;
+  try {
+    const used = fontsInHtml(fs.readFileSync(path.join(base, htmlRel), 'utf8'));
+    const low = used.map((f) => f.toLowerCase());
+    const fontName = (l) => (l.match(/^Font:\s*(.+?)\s*\(/) || [])[1];
+    const kept = lines.filter((l) => !fontName(l) || low.includes(fontName(l).toLowerCase()));
+    const dropped = lines.filter((l) => fontName(l) && !low.includes(fontName(l).toLowerCase())).map(fontName);
+    const credited = kept.map(fontName).filter(Boolean).map((f) => f.toLowerCase());
+    const extra = used.filter((f) => !credited.includes(f.toLowerCase()));
+    const out = [...kept, ...extra.map((f) => `Font: ${f} (카드 밖에서 디자이너가 고른 글꼴 — 라이선스 확인 필요, Google Fonts면 대개 OFL-1.1)`)];
+    const abs = path.join(base, creditRel);
+    const body = fs.readFileSync(abs, 'utf8').split('\n- ')[0];
+    fs.writeFileSync(abs, [body.trimEnd(), '', ...out.map((l) => `- ${l}`), '', ...(dropped.length ? [`(분위기 카드가 제안했지만 최종 시안에 쓰지 않은 글꼴: ${dropped.join(', ')} — 표기에서 뺌)`, ''] : [])].join('\n'), 'utf8');
+    return out;
+  } catch { return lines; }
 }
 
 const STUDIO = { cards: 3, buildShare: 0.35, buildMin: 10, buildMax: 22, fixPp: 4, fixRounds: 2, shotLimit: 2, skins: 4 }; // 만들기 몫 상한 22%p: 1:1 추정(약 30%p 전체)의 1.3배 안에 들도록
@@ -2765,7 +2794,7 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
   ].join('\n');
   let releaseReport = () => {};
   // v1.6.3 Penpot 탭이 연결돼 있으면 마지막에 시안을 Penpot에도 옮긴다 (서버가 먼저 확인, AI 0)
-  const penSt = getPrefs().penpotHandoff !== false && getPrefs().penpot !== false && penpotUrl() && !freeMode() && left() > FINAL_GUARANTEE_PP + 4 ? await penpotStatus({ force: true }).catch(() => null) : null;
+  const penSt = getPrefs().penpotHandoff !== false && getPrefs().penpot !== false && penpotUrl() && !freeMode() ? await penpotStatus({ force: true }).catch(() => null) : null;
   const willPenpot = Boolean(penSt?.connected && !penSt.multi);
   if (penSt && !willPenpot) jamThreadNote(roomId, chain.threadId, `Penpot에는 옮기지 않습니다: ${penSt.reason || '연결된 탭 없음'}`);
   if (skins.length || willPenpot) chain.reportWait = new Promise((r) => { releaseReport = r; });
@@ -2788,24 +2817,18 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     guaranteePp: FINAL_GUARANTEE_PP,
     minPp: FINAL_GUARANTEE_PP,
   });
-  if (credits.length) stampCreditsInHtml(base, finalHtml, credits); // 다듬기에서 지워졌을 때를 대비해 한 번 더
+  const credits2 = fitCreditFonts(base, creditRel, finalHtml, credits); // v1.6.6 실제로 쓴 글꼴로 맞춤
+  if (credits2.length) stampCreditsInHtml(base, finalHtml, credits2); // 다듬기에서 지워졌을 때를 대비해 한 번 더
   if (willPenpot && exists(finalHtml) && !chain.stopped) {
-    jamThreadNote(roomId, chain.threadId, `Penpot 탭이 연결돼 있어(${penSt.file ? `파일 "${penSt.file}"` : '열린 파일'}) ${callName(maker)}이(가) 시안의 첫 화면을 Penpot에 편집 가능한 레이어로 옮깁니다.`);
-    const shot = (shots || []).find((r2) => /_PC\.png$/.test(r2)) || shots?.[0] || '';
+    // v1.6.6 서버가 시안 HTML을 읽어 Penpot 레이어로 바로 옮긴다 (AI 0). 예전 AI 옮기기는 빈 이름·"/" 이름 오류(:name)와 탐색 시간 초과로 실패했다
     const pageName = `Team AG ${stamp}`;
-    const pr = await runTask(roomId, maker.id, [
-      '[Penpot에 옮기기 — 다 만든 시안을 대표님이 직접 고칠 수 있는 Penpot 레이어로]',
-      `시안: ${finalHtml} (맨 위 주석에 방향·팔레트·글꼴·간격이 있다. 필요한 곳만 Grep·Read로 본다)${shot ? ` · 서버 캡처: ${shot} (Read로 연다)` : ''}`,
-      `연결된 Penpot 파일: ${penSt.file ? `"${penSt.file}"` : '(이름 모름)'}`,
-      '[할 일]',
-      '1. high_level_overview를 한 번 읽는다(필요하면 penpot_api_info로 쓸 함수만 확인).',
-      `2. 새 페이지 "${pageName}"를 만들고 그 페이지에, PC 첫 화면(폭 1440)을 보드 하나로 그린다: 배경·제목·본문 텍스트(시안의 실제 문구)·버튼·카드·구분선을 사각형·텍스트 레이어로. 색·글꼴·크기·모서리·간격은 시안 값 그대로. 화면 전체를 그림 한 장으로 붙이지 않는다.`,
-      '3. execute_code는 큰 덩어리로 몇 번에 나눠 만들고, 오류가 나면 고쳐서 다시. 마지막에 만든 레이어 수를 돌려받아 확인한다.',
-      '4. 있는 페이지·레이어는 지우거나 바꾸지 않는다. 원본 HTML 파일은 고치지 않는다.',
-      `답변 3줄: Penpot 파일·페이지 이름("${pageName}"), 옮긴 것, 못 옮긴 것(있으면).`,
-    ].join('\n'), { ...common, phase: 'jam', jam: 'penpot', model: 'sonnet', effort: 'medium', maxTurns: 16, noVisual: true, noCheckpoint: true, shotLimit: 0, dropTools: ['Bash', 'WebSearch', 'WebFetch', 'Write', 'Edit', 'MultiEdit'], guaranteePp: 3, minPp: 3 }).catch(() => null);
-    const txt = String(pr?.text || '').trim();
-    postSystem(roomId, txt ? `Penpot에 옮겼습니다 — ${penSt.file ? `파일 "${penSt.file}"의 ` : ''}새 페이지 "${pageName}"\n${txt.split('\n').slice(0, 4).join('\n')}` : `Penpot에 옮기지 못했습니다 (${pr?.status || '응답 없음'}). 시안 HTML은 그대로 있습니다.`, { penpot: true });
+    jamThreadNote(roomId, chain.threadId, `Penpot 탭이 연결돼 있어(${penSt.file ? `파일 "${penSt.file}"` : '열린 파일'}) 서버가 시안 첫 화면을 Penpot 레이어로 옮깁니다 (AI 사용량 0).`);
+    const t0 = Date.now();
+    const pr = await exportToPenpot(base, finalHtml, { pageName }).catch((e) => ({ ok: false, reason: String(e?.message || e).slice(0, 200) }));
+    const sec = Math.round((Date.now() - t0) / 1000);
+    postSystem(roomId, pr.ok
+      ? `Penpot에 옮겼습니다 — ${penSt.file ? `파일 "${penSt.file}"의 ` : ''}새 페이지 "${pageName}" · 레이어 ${pr.made}개${pr.skipped ? ` (못 옮김 ${pr.skipped})` : ''} · ${pr.size} · ${sec}초 · AI 사용량 0`
+      : `Penpot에 옮기지 못했습니다 (${pr.reason || '응답 없음'}). 시안 HTML은 그대로 있습니다.`, { penpot: true });
   }
   const files = [fileInfo(base, finalHtml), ...(creditRel ? [fileInfo(base, creditRel)] : [])].filter(Boolean);
   if (skins.length && getPrefs().visualCheck !== false && !chain.stopped && exists(finalHtml)) {
