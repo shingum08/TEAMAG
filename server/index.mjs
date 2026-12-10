@@ -10,6 +10,7 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import { PATHS, ensureFolders, loadSettings } from './paths.mjs';
 import { createPersona, updatePersona, removePersona, resetPersona, personaTemplates, loadPersonas, publicMember, readCompany, writeCompany } from './personas.mjs';
+import { penpotLive } from './penpot.mjs';
 import { toolsFor, setConcurrency, concurrencyState, getLastRateLimit, usingApiKey, getMcpStatus, getDataKeys, setAnthropicKey } from './claude.mjs';
 import { summarizeUsage } from './usage.mjs';
 import { listApprovals, decideApproval, onApprovalsChange } from './approvals.mjs';
@@ -151,6 +152,7 @@ function statusPayload() {
     concurrency: concurrencyState(),
     usingApiKey: usingApiKey(),
     mcp: getMcpStatus(),
+    penpotLive: penpotLive(),
     dataKeys: Object.fromEntries(Object.entries(getDataKeys()).map(([k, v]) => [k, Boolean(v)])),
     usage: summarizeUsage(getLastRateLimit()),
     alerts: settings.usageAlerts,

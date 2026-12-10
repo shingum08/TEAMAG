@@ -1,6 +1,6 @@
 {
   "name": "team-ag",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Team AG - Claude 기반 AI 팀 워크스페이스 (개인용, 0단계)",
   "private": true,
   "type": "module",

@@ -11,6 +11,7 @@ import { summarizeUsage } from './usage.mjs';
 import { getPrefs, freeMode } from './prefs.mjs';
 import { PATHS } from './paths.mjs';
 import { designSeedNote, conceptSeedNote } from './designSeed.mjs';
+import { penpotStatus, penpotLive, penpotUrl } from './penpot.mjs';
 import { runDesignRelay } from './designRelay.mjs';
 import { parseGrades, gradeModel, gradeGuide, classKey, shouldShareTopic, runTopicScan, takesBlock, runClassTeam, runCrossComments } from './teamwork.mjs';
 import { loadPersonas, buildSystemPrompt, callName } from './personas.mjs';
@@ -103,7 +104,8 @@ const FETCH_RE = toolCommand('fetch.mjs', '"?https:\\/\\/[^\\s"$`\\\\;&|><]+"?\\
 const isFetchCommand = (cmd) => FETCH_RE.test(String(cmd || ''));
 const canvaOn = (member) => member.capabilities.includes('canva') && getPrefs().canva !== false && !freeMode();
 const figmaOn = (member) => member.capabilities.includes('figma') && getPrefs().figma !== false && !freeMode();
-const penpotOn = (member) => member.capabilities.includes('penpot') && getPrefs().penpot !== false && !freeMode() && Object.keys(penpotMcp()).length > 0; // v1.5 키(주소)가 있을 때만
+// v1.5 키(주소)가 있을 때만 · v1.6.3 서버가 확인한 "연결된 탭"이 있을 때만 (없으면 도구가 실패해 사용량만 버린다)
+const penpotOn = (member) => member.capabilities.includes('penpot') && getPrefs().penpot !== false && !freeMode() && Object.keys(penpotMcp()).length > 0 && penpotLive()?.connected === true;
 const DATA_CAPS = ['law', 'dart', 'kosis'];
 const dataCapsOf = (member) => DATA_CAPS.filter((c) => member.capabilities.includes(c));
 const mcpFor = (member) => {
@@ -357,7 +359,7 @@ function roomNote(room, member, roomMembers, opts = {}) {
             ? [
                 '',
                 '[Penpot — 오픈소스 디자인 도구(피그마 대신). 사용자가 Penpot·피그마·"편집 가능한 원본"을 원하면 Penpot에 그린다. 그 밖에는 HTML이 기본 결과물이다]',
-                '- 먼저 사용자에게 할 일 하나를 안내한다: Penpot(design.penpot.app)에서 디자인 파일을 열고 메뉴의 MCP → Connect를 누른다. 연결된 파일에만 그릴 수 있다.',
+                `- 지금 대표님 브라우저에 Penpot 파일이 연결돼 있다 (서버 확인${penpotLive()?.file ? `: 파일 "${penpotLive().file}"${penpotLive().page ? `, 페이지 "${penpotLive().page}"` : ''}` : ''}). 그 파일에만 그릴 수 있다. 새 페이지를 만들어 그리고, 있는 페이지는 지우지 않는다.`,
                 '- 순서: ① high_level_overview로 열린 파일을 본다 ② 필요하면 penpot_api_info로 쓸 함수를 확인한다 ③ execute_code로 보드(프레임)·텍스트·색·컴포넌트를 실제 레이어로 만든다 (그림 한 장으로 붙이지 않는다) ④ 결과를 다시 확인한다.',
                 '- 이미 만든 HTML 시안이 있으면 같은 팔레트·글꼴·간격으로 핵심 화면을 Penpot 보드로 옮긴다. 원격 연결은 내 컴퓨터 파일을 직접 올리지 못한다.',
                 '- 쓰기 전에 읽기부터 한다 (다른 사람 파일을 지우지 않는다). 연결 오류면 HTML로 만들고 답변 끝에 "Penpot 연결이 필요합니다 (18_Penpot_연결.bat)"라고 적는다.',
@@ -869,6 +871,7 @@ async function runJob(job) {
     }
   }
   const attemptOnce = async (useSession) => {
+    if (member.capabilities.includes('penpot') && penpotUrl() && getPrefs().penpot !== false) await penpotStatus().catch(() => null); // v1.6.3 Penpot 탭이 연결돼 있는지 먼저 (AI 0, 30초 기억)
     const sess = db.getSession(room.id, member.id);
     const sessionId = useSession ? sess?.session_id : null;
     const lastSeen = sessionId ? sess?.last_seen_id || 0 : 0;
@@ -2761,7 +2764,11 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     skins.length ? `답변 10줄 이내: 스킨 ${skins.length}벌 각각 한 줄(이름·컨셉·누구에게 맞나), 반영한 지적, 반영하지 않은 지적과 이유, 파일 이름. 고르는 건 대표님이 한다 — 추천은 한 줄로만.` : '답변 8줄 이내: 이 디자인의 방향과 의도, 반영한 지적, 반영하지 않은 지적과 이유, 파일 이름.',
   ].join('\n');
   let releaseReport = () => {};
-  if (skins.length) chain.reportWait = new Promise((r) => { releaseReport = r; });
+  // v1.6.3 Penpot 탭이 연결돼 있으면 마지막에 시안을 Penpot에도 옮긴다 (서버가 먼저 확인, AI 0)
+  const penSt = getPrefs().penpotHandoff !== false && getPrefs().penpot !== false && penpotUrl() && !freeMode() && left() > FINAL_GUARANTEE_PP + 4 ? await penpotStatus({ force: true }).catch(() => null) : null;
+  const willPenpot = Boolean(penSt?.connected && !penSt.multi);
+  if (penSt && !willPenpot) jamThreadNote(roomId, chain.threadId, `Penpot에는 옮기지 않습니다: ${penSt.reason || '연결된 탭 없음'}`);
+  if (skins.length || willPenpot) chain.reportWait = new Promise((r) => { releaseReport = r; });
   // v1.6.2 CanAG 출처: 함께 주는 문서 + 시안 HTML 주석 (보이는 바닥글은 디자이너가 넣는다)
   const credits = [...new Set([...(chosen?.starter?.credits || []), ...skins.flatMap((k) => k.starter?.credits || [])])];
   const creditRel = writeCredits(base, `${OUTPUTS_DIR}/출처_${stamp}.md`, credits, `최종_디자인_${stamp}.html`);
@@ -2782,6 +2789,24 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     minPp: FINAL_GUARANTEE_PP,
   });
   if (credits.length) stampCreditsInHtml(base, finalHtml, credits); // 다듬기에서 지워졌을 때를 대비해 한 번 더
+  if (willPenpot && exists(finalHtml) && !chain.stopped) {
+    jamThreadNote(roomId, chain.threadId, `Penpot 탭이 연결돼 있어(${penSt.file ? `파일 "${penSt.file}"` : '열린 파일'}) ${callName(maker)}이(가) 시안의 첫 화면을 Penpot에 편집 가능한 레이어로 옮깁니다.`);
+    const shot = (shots || []).find((r2) => /_PC\.png$/.test(r2)) || shots?.[0] || '';
+    const pageName = `Team AG ${stamp}`;
+    const pr = await runTask(roomId, maker.id, [
+      '[Penpot에 옮기기 — 다 만든 시안을 대표님이 직접 고칠 수 있는 Penpot 레이어로]',
+      `시안: ${finalHtml} (맨 위 주석에 방향·팔레트·글꼴·간격이 있다. 필요한 곳만 Grep·Read로 본다)${shot ? ` · 서버 캡처: ${shot} (Read로 연다)` : ''}`,
+      `연결된 Penpot 파일: ${penSt.file ? `"${penSt.file}"` : '(이름 모름)'}`,
+      '[할 일]',
+      '1. high_level_overview를 한 번 읽는다(필요하면 penpot_api_info로 쓸 함수만 확인).',
+      `2. 새 페이지 "${pageName}"를 만들고 그 페이지에, PC 첫 화면(폭 1440)을 보드 하나로 그린다: 배경·제목·본문 텍스트(시안의 실제 문구)·버튼·카드·구분선을 사각형·텍스트 레이어로. 색·글꼴·크기·모서리·간격은 시안 값 그대로. 화면 전체를 그림 한 장으로 붙이지 않는다.`,
+      '3. execute_code는 큰 덩어리로 몇 번에 나눠 만들고, 오류가 나면 고쳐서 다시. 마지막에 만든 레이어 수를 돌려받아 확인한다.',
+      '4. 있는 페이지·레이어는 지우거나 바꾸지 않는다. 원본 HTML 파일은 고치지 않는다.',
+      `답변 3줄: Penpot 파일·페이지 이름("${pageName}"), 옮긴 것, 못 옮긴 것(있으면).`,
+    ].join('\n'), { ...common, phase: 'jam', jam: 'penpot', model: 'sonnet', effort: 'medium', maxTurns: 16, noVisual: true, noCheckpoint: true, shotLimit: 0, dropTools: ['Bash', 'WebSearch', 'WebFetch', 'Write', 'Edit', 'MultiEdit'], guaranteePp: 3, minPp: 3 }).catch(() => null);
+    const txt = String(pr?.text || '').trim();
+    postSystem(roomId, txt ? `Penpot에 옮겼습니다 — ${penSt.file ? `파일 "${penSt.file}"의 ` : ''}새 페이지 "${pageName}"\n${txt.split('\n').slice(0, 4).join('\n')}` : `Penpot에 옮기지 못했습니다 (${pr?.status || '응답 없음'}). 시안 HTML은 그대로 있습니다.`, { penpot: true });
+  }
   const files = [fileInfo(base, finalHtml), ...(creditRel ? [fileInfo(base, creditRel)] : [])].filter(Boolean);
   if (skins.length && getPrefs().visualCheck !== false && !chain.stopped && exists(finalHtml)) {
     const last = await lookSkins('최종').catch(() => null);
