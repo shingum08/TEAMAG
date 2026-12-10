@@ -704,6 +704,8 @@ function jobBudgetPp(chain, job, member) {
   const total = chain?.budgetPp || requestBudgetPp();
   const used = chain?.id ? chainUsage(chain.id).pp : 0;
   const remaining = Math.max(0, total - used);
+  // v1.4.1 마지막 다듬기처럼 꼭 끝내야 하는 단계는 예산이 바닥나도 이만큼은 준다 (12/10 실사용: 마지막 단계에서 읽기가 막혀 고치기 실패)
+  if (job.opts.guaranteePp) return Math.max(job.opts.guaranteePp, Math.min(remaining, total * 0.2));
   let pp;
   if (job.opts.budgetPp) pp = job.opts.budgetPp;
   else if (member.id === LEADER_ID) pp = job.reason === 'resume' ? Math.max(total * 0.15, Math.min(remaining, total * 0.3)) : total * 0.2; // 최종 정리 몫은 넘쳐도 보장
@@ -1271,7 +1273,7 @@ async function runJob(job) {
             const info = pc && fileInfo(base, pc.rel);
             if (info) files.set(info.path, info);
           }
-          job.visual = { shots: after.flatMap((a) => a.res.shots.map((x) => x.rel)), issues: after.flatMap((a) => visualIssues(a.res)), before: issues.length };
+          job.visual = { shots: after.flatMap((a) => a.res.shots.flatMap((x) => [x.rel, ...(x.slices || [])])), issues: after.flatMap((a) => visualIssues(a.res)), before: issues.length };
           outcome.reply.text = `${String(outcome.reply.text || '').trim()}\n\n> ${line}`;
         } catch (err) {
           console.warn('[화면 점검] 건너뜀:', err.message);
@@ -1850,7 +1852,7 @@ async function runReviewPipeline(room, msg, chain) {
     '마지막 줄: 공통: 모두에게 줄 한두 문장',
   ].join('\n');
   const pj = pipeJob(room, leader, chain, '검토 계획 세우는 중');
-  const plan = await ask({ systemPrompt: buildSystemPrompt(leader, { stageNote: '' }), message: planMsg, model: leaderChatModel(), effort: 'medium', tools: [], signal: undefined, memberId: leader.id, memberName: leader.name });
+  const plan = await ask({ cwd: base, systemPrompt: buildSystemPrompt(leader, { stageNote: '' }), message: planMsg, model: leaderChatModel(), effort: 'medium', tools: [], signal: undefined, memberId: leader.id, memberName: leader.name });
   pj.done();
   if (chain.stopped) return;
   const lines = String(plan.text || '').split('\n').map((l) => l.trim());
@@ -1898,7 +1900,7 @@ async function runReviewPipeline(room, msg, chain) {
         const res = await inspectHtml(base, pg.rel, { outDir: `${WORK_DIR}/shots`, tag: `현재_${pg.key}` }).catch((err) => ({ ok: false, shots: [], error: err.message }));
         if (!res.shots?.length) { parts.push(`### ${pg.rel}
 캡처 실패${res.error ? `: ${res.error}` : ''}`); continue; }
-        nowShots.push(...res.shots.map((sh) => ({ ...sh, page: pg.rel })));
+        nowShots.push(...res.shots.flatMap((sh) => [{ ...sh, page: pg.rel }, ...(sh.slices || []).map((r, i) => ({ ...sh, rel: r, key: `${sh.key} ${i + 2}장`, page: pg.rel }))]));
         const iss = visualIssues(res);
         parts.push(`### ${pg.rel}
 캡처: ${res.shots.map((sh) => `${sh.key} ${sh.rel}`).join(' / ')}
@@ -1925,6 +1927,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
     // v1.4 화면을 보는 팀원(디자이너·프론트)은 첫 판단 때만 서버 캡처를 Read로 연다 — 다른 파일은 열지 않는다
     const look = seesShots(p.m) && scope.allows(p.m);
     const write = (extra, draft) => ask({
+      cwd: base, // v1.4.1 캡처 경로(work/shots/…)가 방 폴더 기준이라 방 폴더에서 돌린다 (예전엔 엉뚱한 폴더에서 찾아 못 열었다)
       systemPrompt: sys,
       model,
       tools: look && !extra && !draft ? ['Read'] : [],
@@ -1933,7 +1936,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
       memberName: p.m.name,
       message: [
         look && !extra && !draft
-          ? `[검토 — 아래 자료와 서버가 찍은 현재 화면으로 한 번에 쓴다. 먼저 캡처 그림만 Read로 한 번에(동시에) 연다: ${nowShots.map((sh) => sh.rel).join(', ')} — 다른 파일은 열지 않는다]`
+          ? `[검토 — 아래 자료와 서버가 찍은 현재 화면으로 한 번에 쓴다. 먼저 캡처 그림만 Read로 한 번에(동시에) 연다: ${nowShots.filter((sh) => sh.key.startsWith('PC') || sh.key === '모바일').map((sh) => sh.rel).join(', ')} — 다른 파일은 열지 않는다]`
           : '[검토 — 도구 없이, 아래 자료만으로 한 번에 쓴다]',
         brief,
         '',
@@ -2007,6 +2010,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
   const fj = pipeJob(room, leader, chain, '팀원 보고서를 모아 최종 정리 중');
   const digest = results.map((r) => `## ${callName(r.p.m)} — ${r.p.view}\n${capText(r.report, 5000)}`).join('\n\n');
   const fin = await ask({
+    cwd: base,
     systemPrompt: buildSystemPrompt(leader, { stageNote: '' }),
     model: leaderChatModel(),
     effort: 'medium',
@@ -2039,8 +2043,8 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
   fs.writeFileSync(path.join(base, outRel), `# 분야별 검토 — ${request.slice(0, 60)}\n\n${String(fin.text || '').trim()}\n\n## 부록\n${results.map((r) => `- ${r.rel}`).join('\n')}\n`, 'utf8');
   appendAppendix(base, outRel);
   fj.done();
-  const nowPc = nowShots.filter((sh) => sh.key === 'PC').map((sh) => fileInfo(base, sh.rel)).filter(Boolean);
-  say(leader, `${String(fin.text || '').trim()}\n\n통합 문서: ${outRel} (팀원 원문 부록 포함)${nowPc.length ? `\n지금 화면 캡처: ${nowShots.filter((sh) => sh.key === 'PC').map((sh) => sh.rel).join(', ')}` : ''}${willMake ? '\n\n이어서 이 검토를 바탕으로 시안을 만듭니다.' : ''}`, [fileInfo(base, outRel), ...nowPc].filter(Boolean), {}, false);
+  const nowPc = nowShots.filter((sh) => sh.key.startsWith('PC')).map((sh) => fileInfo(base, sh.rel)).filter(Boolean);
+  say(leader, `${String(fin.text || '').trim()}\n\n통합 문서: ${outRel} (팀원 원문 부록 포함)${nowPc.length ? `\n지금 화면 캡처: ${nowShots.filter((sh) => sh.key.startsWith('PC')).map((sh) => sh.rel).join(', ')}` : ''}${willMake ? '\n\n이어서 이 검토를 바탕으로 시안을 만듭니다.' : ''}`, [fileInfo(base, outRel), ...nowPc].filter(Boolean), {}, false);
 
   // ⑥ v1.4 디자인 개선 요청이면 검토 → 시안: 만드는 1명(Opus) + 점검(Haiku) + 서버 화면 점검
   if (willMake && !chain.stopped) {
@@ -2051,6 +2055,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
       const join = [maker, ...critics].filter((m) => !room.memberIds.includes(m.id));
       if (join.length) { room.memberIds = [...room.memberIds, ...join.map((m) => m.id)]; db.setRoomMembers(room.id, room.memberIds); broadcast('rooms', db.listRooms()); }
       chain.kind = 'review_design';
+      chain.budgetPp = Math.round((chain.budgetPp || requestBudgetPp()) * 1.5); // v1.4.1 검토 + 시안은 일이 두 개라 예산 1.5배
       note(`검토 결론을 바탕으로 ${callName(maker)} 님이 시안을 만듭니다${critics.length ? ` (점검: ${critics.map(callName).join(', ')})` : ''}.`);
       const brief = [
         `사용자 요청: ${request}`,
@@ -2274,6 +2279,7 @@ export async function runDesignJam(roomId, { designers, brief, chain, finalInter
 //       나머지 디자이너는 싼 모델로 캡처를 보고 점검표 비평만 → 대표가 마지막 1회 다듬는다(서버가 다시 잰다).
 const MAKER_MODEL = 'opus';
 const CRITIC_MODEL = 'haiku';
+const FINAL_GUARANTEE_PP = 5; // 마지막 다듬기 몫 (Pro %p)
 export async function runDesignMaker(roomId, { designers, brief, chain, finalInternal = false, finalPhase = null, kind = designKind(brief) }) {
   const isUI = kind === 'ui';
   const room = db.getRoom(roomId);
@@ -2314,10 +2320,14 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
   const shots = made.visual?.shots || [];
   const issues = made.visual?.issues || [];
 
-  // 점검 (싸게): 캡처를 보고 점검표로 짧게
+  // 점검 (싸게): 캡처를 보고 점검표로 짧게 — v1.4.1 남은 예산이 마지막 다듬기 몫보다 적으면 점검을 줄인다
   let critiques = [];
-  if (critics.length) {
-    const crit = await Promise.all(critics.map((c) => runTask(roomId, c.id, [
+  const left = (chain.budgetPp || requestBudgetPp()) - chainUsage(chain.id).pp;
+  const critBudgetCut = left < FINAL_GUARANTEE_PP + 2 * critics.length;
+  if (critBudgetCut && critics.length) jamThreadNote(roomId, chain.threadId, `남은 사용량(약 ${Math.max(0, left).toFixed(1)}%p)을 마지막 다듬기에 남기려고 점검을 ${left < FINAL_GUARANTEE_PP + 2 ? '건너뜁니다' : '1명으로 줄입니다'}.`);
+  const useCritics = critBudgetCut ? (left < FINAL_GUARANTEE_PP + 2 ? [] : critics.slice(0, 1)) : critics;
+  if (useCritics.length) {
+    const crit = await Promise.all(useCritics.map((c) => runTask(roomId, c.id, [
       '[디자인 점검 — 만든 사람이 아니라 보는 사람으로, 짧게]',
       '브리프:',
       brief.length > 1500 ? `${brief.slice(0, 1500)}…` : brief,
@@ -2332,7 +2342,7 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
       '전체 10줄 이내.',
     ].filter(Boolean).join('\n'), { ...common, phase: 'jam', jam: 'critique', model: CRITIC_MODEL, effort: 'low', tools: ['Read'], maxTurns: 6 })));
     if (chain.stopped) return { ok: false, text: '', files: [] };
-    critiques = critics.map((c, i) => ({ name: c.name, text: crit[i].text || '' })).filter((c) => c.text.trim());
+    critiques = useCritics.map((c, i) => ({ name: c.name, text: crit[i].text || '' })).filter((c) => c.text.trim());
   }
 
   // 마지막 1회 다듬기 (대표, 서버가 다시 재지만 고치기 반복은 하지 않는다)
@@ -2358,6 +2368,8 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     maxTurns: 14,
     expectFiles: [finalHtml],
     noVisualFix: true,
+    guaranteePp: FINAL_GUARANTEE_PP, // v1.4.1 마지막 다듬기는 예산이 바닥나도 끝낸다
+    minPp: FINAL_GUARANTEE_PP,
   });
   const files = [fileInfo(base, finalHtml)].filter(Boolean);
   return {

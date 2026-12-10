@@ -15,7 +15,8 @@ export const VIEWPORTS = [
   { key: 'PC', width: 1440, height: 900 },
   { key: '모바일', width: 390, height: 844, mobile: true },
 ];
-const SHOT_MAX_H = 3600; // 캡처 세로 한도 (너무 긴 페이지는 위쪽만)
+const SHOT_MAX_H = 3600; // 캡처 한 장의 세로 한도
+const MAX_SLICES = { PC: 3, 모바일: 2 }; // v1.4.1 긴 페이지는 여러 장으로 나눠 찍는다 (예전엔 위쪽 3600px만 찍혀 아래 섹션을 아무도 못 봤다)
 
 export function findBrowser() {
   const env = process.env.TEAMAG_BROWSER;
@@ -139,11 +140,20 @@ async function shootOne(port, url, vp, outPng) {
     await sleep(700); // 시작 움직임이 끝날 시간
     const ev = await c.send('Runtime.evaluate', { expression: MEASURE(vp.width), returnByValue: true });
     const metrics = ev?.result?.value || null;
-    const h = Math.min(Math.max(vp.height, metrics?.height || vp.height), SHOT_MAX_H);
-    const shot = await c.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: vp.width, height: h, scale: 1 } });
+    const full = Math.max(vp.height, metrics?.height || vp.height);
     fs.mkdirSync(path.dirname(outPng), { recursive: true });
-    fs.writeFileSync(outPng, Buffer.from(shot.data, 'base64'));
-    return metrics;
+    const slices = [];
+    const n = Math.min(MAX_SLICES[vp.key] || 1, Math.ceil(full / SHOT_MAX_H));
+    for (let i = 0; i < n; i++) {
+      const y = i * SHOT_MAX_H;
+      const h = Math.min(SHOT_MAX_H, full - y);
+      if (h < 200 && i > 0) break;
+      const shot = await c.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y, width: vp.width, height: h, scale: 1 } });
+      const file = i === 0 ? outPng : outPng.replace(/\.png$/i, `_${i + 1}.png`);
+      fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
+      if (i > 0) slices.push(file);
+    }
+    return { metrics, slices, cut: full > n * SHOT_MAX_H };
   } finally {
     c.close();
     fetch(`http://127.0.0.1:${port}/json/close/${tab.id}`).catch(() => {});
@@ -166,8 +176,8 @@ export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '' }
       b = await launch(browser);
       for (const vp of VIEWPORTS) {
         const out = `${outDir}/${stem}_${vp.key}.png`;
-        const metrics = await shootOne(b.port, url, vp, path.join(base, out));
-        shots.push({ key: vp.key, width: vp.width, rel: out, metrics });
+        const r = await shootOne(b.port, url, vp, path.join(base, out));
+        shots.push({ key: vp.key, width: vp.width, rel: out, metrics: r.metrics, slices: r.slices.map((f) => path.relative(base, f).split(path.sep).join('/')), cut: r.cut });
       }
       return { ok: true, shots };
     } catch (err) {
@@ -201,6 +211,7 @@ export function visualIssues(res) {
     if (k === '모바일' && m.smallTapCount) out.push(`[${k}] 누르기 작은 단추 ${m.smallTapCount}개 (40px 미만): ${m.smallTap.slice(0, 4).map((t) => `${t.text || t.where} ${t.w}×${t.h}`).join(', ')}`);
     if (m.broken.length) out.push(`[${k}] 깨진 그림 ${m.broken.length}개: ${m.broken.slice(0, 3).join(', ')}`);
     if (m.tiny) out.push(`[${k}] 12px보다 작은 글자 ${m.tiny}곳`);
+    if (s.cut) out.push(`[${k}] 페이지가 너무 길어 끝까지 찍지 못했습니다 (앞 ${(s.slices?.length || 0) + 1}장만)`);
   }
   const pc = res?.shots?.find((s) => s.metrics)?.metrics;
   if (pc && pc.fonts.length > 4) out.push(`글꼴이 ${pc.fonts.length}종 쓰였습니다 (${pc.fonts.slice(0, 6).join(', ')}) — 2~3종으로 줄이면 정돈되고 빨라집니다`);

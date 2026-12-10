@@ -5,14 +5,14 @@
   },
   "metadata": {
     "description": "TEAMAG — 분야별 AI 전문가 팀",
-    "version": "1.4.0"
+    "version": "1.4.1"
   },
   "plugins": [
     {
       "name": "teamag",
       "source": "./plugin",
       "description": "분야별 AI 전문가 팀: 팀장 모드, 분야별 검토, 취향 기록",
-      "version": "1.4.0"
+      "version": "1.4.1"
     }
   ]
 }
