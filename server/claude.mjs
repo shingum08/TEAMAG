@@ -239,6 +239,7 @@ export async function ask({
   mcpServers, // 외부 도구(MCP) 서버 — 예: CANVA_MCP
   onToolResult, // 도구 결과 원문을 받는 콜백 (비교 테스트에서 인용 검증용)
   preset = false, // v1.3 true면 Claude Code 기본 지침을 그대로 두고 인격(systemPrompt)을 뒤에 덧붙인다
+  tag = '', // v1.5.1 사용량 기록에 붙는 단계 이름 (검토·카드·만들기·고치기·점검·다듬기) — 진단용
 }) {
   // 무료 체험판: Gemini 무료 등급으로만 답한다 (Claude는 부르지 않는다 = 유료 호출 잠금)
   if (freeMode()) return askGemini({ systemPrompt, message, model, memberId, memberName, cwd, onActivity, onStart, signal, appendUsage });
@@ -260,6 +261,9 @@ export async function ask({
   let init = null;
   let rateLimit = null;
   let toolCalls = 0;
+  const toolUse = {}; // v1.5.1 도구별 호출 수 (이름 → 횟수)
+  const toolFail = {}; // 도구별 실패(오류 결과) 수
+  let imgReads = 0, shotCmds = 0;
 
   const meter = { processed: 0, turns: 0, maxCtx: 0, lastCtx: 0, firstCtx: 0, seen: new Set(), warned: false, checkpoint: false, budgetHit: false, hardStop: false };
   try {
@@ -358,13 +362,18 @@ export async function ask({
           if (block.type === 'text') text += block.text;
           if (block.type === 'tool_use') {
             toolCalls += 1;
-            if (onToolResult) toolNames.set(block.id, { name: block.name, input: block.input });
+            toolUse[block.name] = (toolUse[block.name] || 0) + 1;
+            if (block.name === 'Read' && /\.(png|jpe?g|webp|gif)$/i.test(String(block.input?.file_path || ''))) imgReads += 1;
+            if (block.name === 'Bash' && /screenshot\.mjs/i.test(String(block.input?.command || ''))) shotCmds += 1;
+            toolNames.set(block.id, { name: block.name, input: block.input });
             onActivity?.(describeActivity(block.name, block.input), { name: block.name, input: block.input });
           }
         }
-      } else if (m.type === 'user' && onToolResult) {
+      } else if (m.type === 'user') {
         for (const block of m.message?.content ?? []) {
           if (block.type !== 'tool_result') continue;
+          if (block.is_error) { const nm = toolNames.get(block.tool_use_id)?.name || '?'; toolFail[nm] = (toolFail[nm] || 0) + 1; }
+          if (!onToolResult) continue;
           const c = block.content;
           const textOut = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x.text || '').join('\n') : '';
           const call = toolNames.get(block.tool_use_id) || {};
@@ -431,6 +440,11 @@ export async function ask({
       costUsd: reply.costUsd,
       durationMs: reply.durationMs,
       toolCalls,
+      ...(tag ? { tag } : {}),
+      ...(toolCalls ? { toolUse } : {}),
+      ...(Object.keys(toolFail).length ? { toolFail } : {}),
+      ...(imgReads ? { imgReads } : {}),
+      ...(shotCmds ? { shotCmds } : {}),
       ...(preset ? { preset: true } : {}),
       processed: meter.processed,
       turns: meter.turns,
@@ -460,6 +474,7 @@ export async function ask({
       error: String(error.message || error),
       durationMs: Date.now() - started,
       toolCalls,
+      ...(tag ? { tag } : {}),
       processed: meter?.processed || 0,
       chainId: meterCtx.getStore()?.chainId || null,
     });

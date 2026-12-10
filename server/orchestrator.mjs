@@ -27,7 +27,7 @@ import { SRC_TEXT, grepExcerpts, isTextAt, configPack, fetchRanges, counterNames
 import { verifyRefs, needsRefFix, refLine, refFeedback } from './refs.mjs';
 import { meterCtx, chainUsage, usageReport, tokensFor, ppOf, ppOfUsage } from './usageMeter.mjs';
 import { planMult, planLabel } from './plan.mjs';
-import { inspectHtml, visualIssues, visualLine } from './visualCheck.mjs';
+import { inspectHtml, visualIssues, visualLine, paletteOf, paletteDiff, colorDist, SKIN_MIN_DIFF } from './visualCheck.mjs';
 import { recordRequest, estimateRequest } from './requestHistory.mjs';
 import { findRepoUrls, ensureRepo, repoPatches } from './repo.mjs';
 import { rememberFrom, memoryNote, MEMORY_FILE } from './roomMemory.mjs';
@@ -509,6 +509,12 @@ function instructionFor(job, people) {
 function makeCanUseTool(member, job, base) {
   const allow = (input) => ({ behavior: 'allow', updatedInput: input });
   return async (toolName, input, { signal } = {}) => {
+    if ((job.opts.dropTools || []).includes(toolName)) return { behavior: 'deny', message: '이 단계에서는 쓰지 않는 도구입니다. 지금 가진 자료로 고친다.' };
+    // v1.5.1 직접 캡처 횟수 제한: 만든 시안은 서버가 PC·모바일로 찍어 준다 (12/10 만들기에서 혼자 찍고 확인하기를 반복해 15.9%p)
+    if (toolName === 'Bash' && job.opts.shotLimit != null && isShotCommand(input?.command)) {
+      job.shotCount = (job.shotCount || 0) + 1;
+      if (job.shotCount > job.opts.shotLimit) return { behavior: 'deny', message: `직접 캡처는 이 단계에서 ${job.opts.shotLimit}번까지입니다. 저장하면 서버가 PC·모바일로 찍고 재서 돌려줍니다. 캡처 없이 마무리하세요.` };
+    }
     if (toolName === 'WebSearch' || toolName === 'WebFetch') return allow(input);
     const target = input?.file_path ?? input?.notebook_path ?? input?.path;
     if (['Read', 'Glob', 'Grep'].includes(toolName) && (insideDir(base, target) || insideDir(LIBRARY_DIR, target))) return allow(input);
@@ -874,7 +880,10 @@ async function runJob(job) {
     const delegated = job.reason === 'delegated' && room.kind === 'group';
     const makerDesign = delegated && member.capabilities.includes('shot') && getPrefs().memberOpus !== false && !isReviewTask(taskText(job, member));   // v1.1 디자인을 만드는 일은 Opus (디자인 품질은 모델 영향이 크다)
     const useModel = o.model || projectModelFor(room.id, member.id) || (makerDesign ? 'opus' : delegated ? DELEGATE_MODEL : member.id === LEADER_ID ? leaderChatModel() : member.model);
-    const tools = o.noTools ? [] : (o.tools || toolsFor(member.capabilities)).filter((t) => !(o.dropTools || []).includes(t));
+    // v1.5.1 이어 가는 대화에서 도구 목록을 바꾸면 '이미 읽은 내용 할인'(캐시)이 깨져 긴 대화 전체를 다시 비싸게 쓴다
+    // (12/10 고치기 2회 = 18.4%p, 도구 8→5개). 이어 갈 때는 목록을 그대로 두고, 막을 도구는 canUseTool에서 거절한다.
+    const keepTools = Boolean(sessionId) && !o.fresh;
+    const tools = o.noTools ? [] : (o.tools || toolsFor(member.capabilities)).filter((t) => keepTools || !(o.dropTools || []).includes(t));
     const budgetPp = tools.length ? jobBudgetPp(chain, job, member) : 0;
     const reply = await ask({
       systemPrompt: buildSystemPrompt(member, { stageNote: roomNote(room, member, roomMembers, job.opts) }),
@@ -919,6 +928,7 @@ async function runJob(job) {
       ...(fieldOf(member)?.numbers ? { onToolResult: (t, name, input) => collectSource(job, base, t, name, input) } : {}),
       memberId: member.id,
       memberName: member.name,
+      tag: [o.tag || o.jam || job.reason || '', job.segments ? `seg${job.segments + 1}` : ''].filter(Boolean).join('·'),
       resume: o.fresh ? undefined : sessionId || undefined,
       signal: job.controller.signal,
       cwd: base,
@@ -934,7 +944,7 @@ async function runJob(job) {
     const saved = { instruction: job.instruction, opts: job.opts };
     const byBudget = Boolean(first.reply.budgetHit);
     job.instruction = `[마무리]\n${byBudget ? '이번 작업에 배정된 사용량을 다 써서' : `작업 단계 한도(${first.reply.maxTurns}단계)에 닿아`} 멈췄다. 이미 만든 파일은 그대로 두고, 지금까지 확인한 것으로 결과를 짧게 마무리해 답하라. 새 조사는 하지 않는다. 확인하지 못한 것은 "확인 못 함", 끝내지 못한 것은 "남은 일"로 적는다.`;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, continueTurns: byBudget ? 2 : CONTINUE_MAX_TURNS, ...(byBudget ? { minPp: 1.2 } : {}) }; // 예산을 다 썼어도 마무리 몫(1.2%p)은 보장
+    job.opts = { ...job.opts, tag: 'finish', noTranscript: true, fresh: false, noCheckpoint: true, continueTurns: byBudget ? 2 : CONTINUE_MAX_TURNS, ...(byBudget ? { minPp: 1.2 } : {}) }; // 예산을 다 썼어도 마무리 몫(1.2%p)은 보장
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
@@ -957,7 +967,7 @@ async function runJob(job) {
     const sess = first.reply.sessionId;
     const saved = { instruction: job.instruction, opts: job.opts };
     job.instruction = note;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, minPp: 0.8, continueTurns: REVISE_MAX_TURNS, dropTools: needWeb ? ['Bash'] : REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
+    job.opts = { ...job.opts, tag: 'revise', noTranscript: true, fresh: false, noCheckpoint: true, minPp: 0.8, continueTurns: REVISE_MAX_TURNS, dropTools: needWeb ? ['Bash'] : REVISE_DROP_TOOLS, readBudget: REVISE_READ_BUDGET };
     try {
       if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
       const second = await attempt(Boolean(sess));
@@ -974,16 +984,23 @@ async function runJob(job) {
 
   // ── v1.1 서버 화면 점검 뒤 고치기: 서버가 찍은 PC·모바일 캡처와 수치를 보고 한 번 고친다 (같은 대화를 이어서 — 만든 맥락을 그대로) ──
   // 팀원 예산과 따로 최소 몫(1.5%p)을 보장한다: 예산이 바닥나 캡처·확인이 막히던 문제의 해결.
-  const seeAndFix = async (first, note) => {
-    job.activity.push({ at: new Date().toISOString(), text: '서버가 찍은 화면을 보고 고치는 중' });
+  // v1.5.1 같은 대화를 잇지 않고 짧은 새 대화로 고친다: 만들기 대화는 13만~20만 토큰이라 이어 붙이면 그 전체를 다시 읽는다
+  // (12/10: 도구 5번 고치는 데 18.4%p). 새 대화에는 파일 위치·설계 주석·캡처·문제 목록만 준다.
+  const seeAndFix = async (first, note, htmls = []) => {
+    job.activity.push({ at: new Date().toISOString(), text: '서버가 찍은 화면을 보고 고치는 중 (새 짧은 대화)' });
     emitJob(job);
-    const sess = first.reply.sessionId;
     const saved = { instruction: job.instruction, opts: job.opts };
-    job.instruction = note;
-    job.opts = { ...job.opts, noTranscript: true, fresh: false, noCheckpoint: true, minPp: job.opts.fixPp || 1.5, guaranteePp: job.opts.fixPp || 0, continueTurns: 8, dropTools: ['Bash', 'WebSearch', 'WebFetch'], readBudget: 150_000 };
+    const brief = String(taskText({ ...job, instruction: saved.instruction }, member) || '');
+    job.instruction = [
+      `[고치기 — 새 대화] 네가 방금 만든 시안: ${htmls.join(', ') || '(위 결과 파일)'}. 설계(방향·팔레트·글꼴)는 파일 맨 위 주석에 있다.`,
+      '파일 전체를 읽지 않는다: 고칠 곳만 Grep으로 찾아 Read(offset·limit)로 보고 Edit로 고친다. 방향을 바꾸거나 새로 만들지 않는다.',
+      `[원래 맡은 일 — 참고만]\n${brief.length > 1500 ? `${brief.slice(0, 1500)}…` : brief}`,
+      '',
+      note,
+    ].join('\n');
+    job.opts = { ...job.opts, noTranscript: true, fresh: true, noCheckpoint: true, minPp: job.opts.fixPp || 1.5, guaranteePp: job.opts.fixPp || 0, continueTurns: 10, dropTools: ['Bash', 'WebSearch', 'WebFetch'], readBudget: 60_000, tag: 'fix', shotLimit: 0 };
     try {
-      if (sess) db.saveSession(room.id, member.id, { sessionId: sess, lastSeenId: first.latestId });
-      const second = await attempt(Boolean(sess));
+      const second = await attempt(false);
       for (const k of Object.keys(second.reply.usage)) second.reply.usage[k] += first.reply.usage[k] || 0;
       second.reply.toolCalls += first.reply.toolCalls;
       second.reply.text = String(first.reply.text || '').trim() + (String(second.reply.text || '').trim() ? `\n\n화면을 보고 고친 점: ${String(second.reply.text).trim().split('\n').slice(0, 4).join(' ')}` : '');
@@ -1062,6 +1079,7 @@ async function runJob(job) {
     ].join('\n');
     try {
       const r = await ask({
+        tag: 'explore',
         systemPrompt: `너는 Team AG의 탐색원이다. 큰 원본에서 필요한 근거만 정확히 찾아 위치와 함께 옮겨 적는다. 지어내지 않는다. 한국어로 쓴다. 작업 폴더: ${base}`,
         message,
         model: EXPLORER_MODEL,
@@ -1281,14 +1299,14 @@ async function runJob(job) {
               '새로 만들지 말고 Edit로 해당 부분만 고친다. 캡처 명령은 쓰지 않는다 — 고치면 서버가 다시 잰다.',
               '답변: 고친 것 3줄 이내.',
             ].join('\n');
-            outcome = await seeAndFix(outcome, note);
+            outcome = await seeAndFix(outcome, note, htmls);
             after = await look('확인');
             // v1.5 2번째 고치기: 서버가 잰 문제가 아직 남았고, 이 작업이 여러 번 고치기를 허락했을 때만 (같은 대화에서)
             for (let round = 2; round <= (job.opts.visualRounds || 1); round++) {
               const left2 = after.flatMap((f) => visualIssues(f.res).map((x) => (htmls.length > 1 ? `${path.basename(f.rel)} ${x}` : x)));
               if (!left2.length || chain.stopped || chainUsage(chain.id).pp >= (chain.budgetPp || requestBudgetPp()) * 1.2) break;
               const lines2 = after.flatMap((f) => f.res.shots.flatMap((x) => [x.rel, ...(x.slices || [])].map((r2) => `- ${r2}`)));
-              outcome = await seeAndFix(outcome, ['[서버 화면 점검 — 다시 찍었다. 아직 남은 문제만 고친다]', '새 캡처:', ...lines2, '', '남은 문제:', ...left2.slice(0, 10).map((x) => `- ${x}`), '', 'Edit로 해당 부분만 고친다. 답변: 고친 것 2줄 이내.'].join('\n'));
+              outcome = await seeAndFix(outcome, ['[서버 화면 점검 — 다시 찍었다. 아직 남은 문제만 고친다]', '새 캡처:', ...lines2, '', '남은 문제:', ...left2.slice(0, 10).map((x) => `- ${x}`), '', 'Edit로 해당 부분만 고친다. 답변: 고친 것 2줄 이내.'].join('\n'), htmls);
               after = await look(`확인${round}`);
             }
           }
@@ -1370,7 +1388,8 @@ async function runJob(job) {
     if (!threadId && !job.opts.phase && !chain.reported) {
       chain.reported = true;
       const fiveStart = chain.fiveStart ?? null;
-      setTimeout(() => {
+      setTimeout(async () => {
+        if (chain.reportWait) await Promise.race([chain.reportWait, new Promise((r) => setTimeout(r, 90_000))]); // v1.5.1 스킨 캡처 안내가 먼저 올라가게
         const text = usageReport(chain.id, { fiveStart, fiveEnd: fiveHourPercent(), budgetPp: chain.budgetPp, detail: Boolean(getPrefs().testMode) });
         { const u = chainUsage(chain.id); recordRequest({ kind: chain.kind || 'delegate', pp: u.pp, members: u.byMember?.size || 0, calls: u.calls || 0 }); }
         // v1.1 GitHub 원본을 고쳤으면 patch 파일로 돌려준다
@@ -1893,7 +1912,7 @@ async function runReviewPipeline(room, msg, chain) {
     '마지막 줄: 공통: 모두에게 줄 한두 문장',
   ].join('\n');
   const pj = pipeJob(room, leader, chain, '검토 계획 세우는 중');
-  const plan = await ask({ cwd: base, systemPrompt: buildSystemPrompt(leader, { stageNote: '' }), message: planMsg, model: leaderChatModel(), effort: 'medium', tools: [], signal: undefined, memberId: leader.id, memberName: leader.name });
+  const plan = await ask({ tag: 'review_plan', cwd: base, systemPrompt: buildSystemPrompt(leader, { stageNote: '' }), message: planMsg, model: leaderChatModel(), effort: 'medium', tools: [], signal: undefined, memberId: leader.id, memberName: leader.name });
   pj.done();
   if (chain.stopped) return;
   const lines = String(plan.text || '').split('\n').map((l) => l.trim());
@@ -1942,6 +1961,7 @@ async function runReviewPipeline(room, msg, chain) {
         if (!res.shots?.length) { parts.push(`### ${pg.rel}
 캡처 실패${res.error ? `: ${res.error}` : ''}`); continue; }
         nowShots.push(...res.shots.flatMap((sh) => [{ ...sh, page: pg.rel }, ...(sh.slices || []).map((r, i) => ({ ...sh, rel: r, key: `${sh.key} ${i + 2}장`, page: pg.rel }))]));
+        { const pal = paletteOf(res); if (pal) (chain.nowPalettes = chain.nowPalettes || []).push({ page: pg.rel, ...pal }); } // v1.5.1 새 스킨이 지금 화면과 얼마나 다른지 잴 기준
         const iss = visualIssues(res);
         parts.push(`### ${pg.rel}
 캡처: ${res.shots.map((sh) => `${sh.key} ${sh.rel}`).join(' / ')}
@@ -1968,6 +1988,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
     // v1.4 화면을 보는 팀원(디자이너·프론트)은 첫 판단 때만 서버 캡처를 Read로 연다 — 다른 파일은 열지 않는다
     const look = seesShots(p.m) && scope.allows(p.m);
     const write = (extra, draft) => ask({
+      tag: draft ? 'review_fix' : 'review',
       cwd: base, // v1.4.1 캡처 경로(work/shots/…)가 방 폴더 기준이라 방 폴더에서 돌린다 (예전엔 엉뚱한 폴더에서 찾아 못 열었다)
       systemPrompt: sys,
       model,
@@ -2052,6 +2073,7 @@ ${iss.length ? iss.map((x) => `- ${x}`).join('\n') : '- 서버가 잰 수치(대
   const fj = pipeJob(room, leader, chain, '팀원 보고서를 모아 최종 정리 중');
   const digest = results.map((r) => `## ${callName(r.p.m)} — ${r.p.view}\n${capText(r.report, 5000)}`).join('\n\n');
   const fin = await ask({
+    tag: 'review_final',
     cwd: base,
     systemPrompt: buildSystemPrompt(leader, { stageNote: '' }),
     model: leaderChatModel(),
@@ -2330,7 +2352,7 @@ const FINAL_GUARANTEE_PP = 5; // 마지막 다듬기 몫 (Pro %p)
 //   ④ 보고 고치기: 서버가 찍은 캡처를 보고 같은 대화에서 최대 2번 고친다 (한 번마다 몫을 보장)
 //   ⑤ 점검 1명(Haiku) → ⑥ 마지막 다듬기 (몫 보장)
 // ═══════════════════════════════════════════════════════════════════════════
-const STUDIO = { cards: 3, buildShare: 0.35, buildMin: 10, buildMax: 22, fixPp: 4, fixRounds: 2 }; // 만들기 몫 상한 22%p: 1:1 추정(약 30%p 전체)의 1.3배 안에 들도록
+const STUDIO = { cards: 3, buildShare: 0.35, buildMin: 10, buildMax: 22, fixPp: 4, fixRounds: 2, shotLimit: 2 }; // 만들기 몫 상한 22%p: 1:1 추정(약 30%p 전체)의 1.3배 안에 들도록
 function designMaterials(kind, { full = true } = {}) { // full=false: 컨셉 카드용 (짧게)
   const rd = (f, n) => { try { return capText(fs.readFileSync(path.join(LIBRARY_DIR, 'design', f), 'utf8').trim(), n); } catch { return ''; } };
   const heads = (f, n) => { try { return capText(fs.readFileSync(path.join(LIBRARY_DIR, 'design', f), 'utf8').split('\n').filter((l) => /^#{1,3} /.test(l)).join('\n'), n); } catch { return ''; } };
@@ -2343,6 +2365,29 @@ function designMaterials(kind, { full = true } = {}) { // full=false: 컨셉 카
   ].filter(([, t]) => t).map(([h, t]) => `${h}\n${t}`).join('\n\n');
 }
 function cardBrief(brief) { return brief.length > 4000 ? `${brief.slice(0, 4000)}…` : brief; }
+// v1.5.1 스킨 요청: 사용자 말에 '스킨·테마'가 있으면 카드 3장을 하나만 고르지 않고 스킨 3벌로 모두 만든다
+// (검토 결론 글에는 data-theme 같은 코드 이름이 섞이므로 사용자 요청 줄만 본다)
+export function wantsSkins(brief) {
+  const req = String(brief || '').match(/^사용자 요청:\s*(.+)$/m)?.[1] || String(brief || '').slice(0, 800);
+  return /스킨|테마(?!_)|\bskins?\b/i.test(req.replace(/data-theme|theme-color/gi, ''));
+}
+// 카드 글에서 '바탕 #…'과 '포인트 #…'을 읽는다
+export function cardPalette(text) {
+  const t = String(text || '');
+  const pick = (re) => (t.match(re)?.[1] || '').toLowerCase();
+  const bg = pick(/바탕\s*[:：]?\s*(#[0-9a-f]{6}|#[0-9a-f]{3})\b/i);
+  const accent = pick(/포인트\s*[:：]?\s*(#[0-9a-f]{6}|#[0-9a-f]{3})\b/i);
+  return bg ? { bg, accent: accent || null } : null;
+}
+export function cardName(text, i) {
+  return (String(text || '').match(/(?:스킨|방향)\s*이름\s*[:：]\s*\**\s*([^\n*]{1,40})/)?.[1] || `스킨 ${i + 1}`).trim();
+}
+// 가장 가까운 팔레트와의 거리 (지금 화면·앞선 카드 중)
+function nearest(pal, others) {
+  let best = null;
+  for (const o of others) { const d = paletteDiff(pal, o); if (d && (!best || d.max < best.d.max)) best = { o, d }; }
+  return best;
+}
 export function parsePick(text, n) {
   const m = String(text || '').match(/선택\s*[:：]?\s*(?:카드\s*)?([1-9])/) || String(text || '').match(/카드\s*([1-9])/);
   const k = m ? Number(m[1]) : 1;
@@ -2373,7 +2418,9 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
   while (cardMakers.length < 2) cardMakers.push(maker); // 디자이너가 1명뿐이면 같은 사람이 다른 시드로 2장
   const joinIds = cardMakers.map((m) => m.id).filter((id) => !room.memberIds.includes(id));
   if (joinIds.length) { room.memberIds = [...room.memberIds, ...new Set(joinIds)]; db.setRoomMembers(room.id, room.memberIds); broadcast('rooms', db.listRooms()); }
-  jamThreadNote(roomId, chain.threadId, `디자인 스튜디오: ① ${cardMakers.map(callName).join(', ')}이(가) 서로 다른 시드로 컨셉 카드를 만들고 → ② 팀장이 고르고 → ③ ${callName(maker)}이(가) 끝까지 만든 뒤 → ④ 서버 캡처를 보고 최대 ${STUDIO.fixRounds}번 고치고 → ⑤ 점검 → ⑥ 마지막 다듬기.`);
+  jamThreadNote(roomId, chain.threadId, wantsSkins(brief) && getPrefs().skinStudio !== false
+    ? `디자인 스튜디오(스킨 시안): ① ${cardMakers.map(callName).join(', ')}이(가) 서로 다른 스킨 한 벌씩 제안 → 서버가 색 차이를 재서 너무 비슷하면 다시 → ② ${callName(maker)}이(가) 화면 하나에 스킨 ${cardMakers.length}벌을 모두 만들고 → ③ 서버가 스킨마다 PC·모바일을 찍어 재고 → ④ 고치기 → ⑤ 점검 → ⑥ 마지막 다듬기. 고르는 건 대표님이 합니다.`
+    : `디자인 스튜디오: ① ${cardMakers.map(callName).join(', ')}이(가) 서로 다른 시드로 컨셉 카드를 만들고 → ② 팀장이 고르고 → ③ ${callName(maker)}이(가) 끝까지 만든 뒤 → ④ 서버 캡처를 보고 최대 ${STUDIO.fixRounds}번 고치고 → ⑤ 점검 → ⑥ 마지막 다듬기.`);
   const cardText = (seed) => [
     '[컨셉 카드 — 도구 없이, 글과 와이어로만. 시안은 아직 만들지 않는다]',
     '[브리프]', cardBrief(brief), '',
@@ -2389,14 +2436,58 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     '기억에 남을 한 가지: (서명 디테일)',
     '피하는 기본값: (AI티 피하기 목록 중 이 컨셉이 피하는 것 2개)',
   ].filter((x) => x !== '').join('\n');
-  const cards = await Promise.all(cardMakers.map((d) => runTask(roomId, d.id, cardText(conceptSeedNote(isUI ? 'ui' : 'promo')), { ...common, phase: 'jam', jam: 'card', model: 'sonnet', effort: 'medium', noTools: true, maxTurns: 2, noVisual: true })));
+  const skinMode = wantsSkins(brief) && getPrefs().skinStudio !== false;
+  const nowPals = (chain.nowPalettes || []).map((p) => ({ bg: p.bg, accent: p.accent, name: `지금 화면(${path.basename(p.page)})` }));
+  const skinCardText = (seed, extra = '') => [
+    '[스킨 카드 — 도구 없이, 글로만. 같은 화면 구조 위에 얹을 "스킨 한 벌"을 제안한다]',
+    '[브리프]', cardBrief(brief), '',
+    seed, '',
+    cardMaterials ? `[참고 재료]\n${capText(cardMaterials, 6000)}\n` : '',
+    nowPals.length ? `[지금 화면의 색 — 이것과 분명히 다른 계열로 (서버가 색 차이를 잰다)]\n${nowPals.map((p) => `- ${p.name}: 바탕 ${p.bg} / 포인트 ${p.accent || '?'}`).join('\n')}\n` : '',
+    extra,
+    '[쓸 것 — 이 형식 그대로, 22줄 이내]',
+    '스킨 이름: (한국어 2~4글자 + 영어 이름)',
+    '한 줄 컨셉: (어떤 연주 장면·공간·물건에서 왔나 — 이 사용자가 고를 이유)',
+    '팔레트: 바탕 #… / 면 #… / 글자 #… / 포인트 #… / 보조 #… / 재생 버튼 바탕 #… + 글자 #… (글자·바탕 대비 4.5:1 이상)',
+    '글꼴: 제목 … / 본문 … (Google Fonts, 한글 지원)',
+    '모양: 모서리 … px / 그림자·선 … / 질감(종이·금속·천·네온 등) …',
+    '서명 디테일 1곳: (이 스킨에서만 달라지는 것 — 예: 재생 버튼 모양, 재생 중 마디 표시, 악보 종이)',
+    '피하는 기본값: (AI티 피하기 목록 중 2개)',
+  ].filter((x) => x !== '').join('\n');
+  const cardJob = (d, extra) => runTask(roomId, d.id, skinMode ? skinCardText(conceptSeedNote(isUI ? 'ui' : 'promo'), extra) : cardText(conceptSeedNote(isUI ? 'ui' : 'promo')), { ...common, phase: 'jam', jam: 'card', model: 'sonnet', effort: 'medium', noTools: true, maxTurns: 2, noVisual: true });
+  const cards = await Promise.all(cardMakers.map((d) => cardJob(d, '')));
   if (chain.stopped) return { ok: false, text: '', files: [] };
-  const good = cards.map((c, i) => ({ who: cardMakers[i], text: String(c.text || '').trim() })).filter((c) => c.text.length > 80);
-  let chosen = good[0] || null;
+  let good = cards.map((c, i) => ({ who: cardMakers[i], text: String(c.text || '').trim() })).filter((c) => c.text.length > 80);
+  // v1.5.1 스킨 다양성 (서버, AI 0): 지금 화면이나 앞선 카드와 바탕·포인트가 거의 같으면 그 카드만 한 번 다시 받는다
+  if (skinMode && good.length > 1) {
+    const check = () => {
+      const taken = [...nowPals];
+      return good.map((c, i) => {
+        const pal = cardPalette(c.text);
+        const near = pal ? nearest(pal, taken) : null;
+        if (pal) taken.push({ ...pal, name: cardName(c.text, i) });
+        return { i, pal, near, close: !pal || (near && near.d.max < SKIN_MIN_DIFF) };
+      });
+    };
+    const first = check();
+    const redo = first.filter((x) => x.close);
+    if (redo.length) {
+      jamThreadNote(roomId, chain.threadId, `스킨 색 점검(서버): ${redo.map((x) => `${cardName(good[x.i].text, x.i)} — ${x.pal ? `${x.near.o.name}와 색 차이 ${x.near.d.max} (기준 ${SKIN_MIN_DIFF} 이상)` : '팔레트 HEX를 읽지 못함'}`).join(' / ')} → 그 카드만 다시 받습니다.`);
+      const used = first.filter((x) => !x.close && x.pal).map((x) => `${cardName(good[x.i].text, x.i)}: 바탕 ${x.pal.bg} / 포인트 ${x.pal.accent || '?'}`);
+      const again = await Promise.all(redo.map((x) => cardJob(good[x.i].who, `[다시 — 서버가 잰 결과 앞의 안과 너무 비슷하다. 이미 쓰인 색과 다른 계열(밝기·색상 모두)로]\n${[...nowPals.map((p) => `${p.name}: 바탕 ${p.bg} / 포인트 ${p.accent || '?'}`), ...used].map((l) => `- ${l}`).join('\n')}\n`)));
+      redo.forEach((x, k) => { const t = String(again[k]?.text || '').trim(); if (t.length > 80) good[x.i] = { ...good[x.i], text: t }; });
+      if (chain.stopped) return { ok: false, text: '', files: [] };
+    }
+    const fin2 = check();
+    jamThreadNote(roomId, chain.threadId, `스킨 카드 ${good.length}벌 색 차이(서버, OKLab×100 — ${SKIN_MIN_DIFF} 이상이면 분명히 다른 색): ${fin2.map((x) => `${cardName(good[x.i].text, x.i)} ${x.pal ? `바탕 ${x.pal.bg}·포인트 ${x.pal.accent || '?'}${x.near ? ` (가장 가까운 ${x.near.o.name}와 ${x.near.d.max})` : ''}` : '(HEX 없음)'}`).join(' / ')}`);
+  }
+  const skins = skinMode ? good.slice(0, STUDIO.cards).map((c, i) => ({ id: `skin${i + 1}`, name: cardName(c.text, i), who: c.who, text: c.text, pal: cardPalette(c.text) })) : [];
+  let chosen = skinMode ? null : good[0] || null;
   let pickWhy = '';
-  // ② 팀장이 고른다 (도구 없이 한 번)
-  if (good.length > 1 && leader) {
+  // ② 팀장이 고른다 (도구 없이 한 번) — 스킨 요청이면 고르지 않고 모두 만든다
+  if (!skinMode && good.length > 1 && leader) {
     const r = await ask({
+      tag: 'pick',
       cwd: base,
       systemPrompt: buildSystemPrompt(leader, { stageNote: '' }),
       model: leaderChatModel(),
@@ -2425,25 +2516,64 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     '[브리프]', brief, '',
     ...(isUI ? [UI_JAM_NOTE, ''] : []),
     chosen ? `[고른 컨셉 — 이 방향으로 만든다. 팀장 의견이 있으면 반영]\n${chosen.text}${pickWhy ? `\n팀장: ${pickWhy}` : ''}\n` : '',
+    ...(skins.length ? [
+      `[스킨 시안 — 화면 하나에 스킨 ${skins.length}벌을 모두 만든다. 대표님이 비교해서 고른다]`,
+      '- 화면 구조(레이아웃·흐름)는 팀 검토 결론대로 하나로 만든다. 스킨은 그 위에 얹는다.',
+      '- 스킨마다 바꾸는 것: 색 변수 전부, 글꼴, 모서리·그림자·질감, 서명 디테일 1곳. 색만 바꾼 스킨은 실패다.',
+      '- 새 스킨은 지금 화면(기존 미드나잇 등)과 색 계열이 분명히 달라야 한다. 서버가 스킨마다 찍어 색 차이를 잰다.',
+      '- 지켜야 할 규칙(서버가 이 규칙으로 스킨마다 찍는다):',
+      `  1) <html data-theme="${skins[0].id}"> 가 기본. 스킨은 html[data-theme="skinN"] { --… } 블록 + 필요하면 html[data-theme="skinN"] .요소 { … }.`,
+      "  2) <head> 맨 앞 스크립트: const q=new URLSearchParams(location.search).get('skin'); if(q) document.documentElement.dataset.theme=q;",
+      '  3) 화면에 스킨 고르기 단추(스킨 이름 표시)를 둔다.',
+      ...skins.map((k) => `\n[스킨 ${k.id} — ${k.name} · 제안: ${callName(k.who)}]\n${k.text}`),
+      '',
+    ] : []),
     materials ? `[서버가 넣어 준 재료 — 따로 찾아 읽지 않아도 된다]\n${materials}\n` : '',
     '[할 일]',
     '1. 브리프에 나온 기존 화면·원본이 있으면 필요한 부분만 본다(큰 파일은 Grep으로 찾아 그 부분만). 기존 브랜드(로고·주색)는 지킨다.',
     `2. 먼저 ${finalHtml} 맨 위 주석에 설계를 적는다: 방향 이름 · 팔레트(HEX) · 글꼴 · 글자 크기 단계 · 간격 단위 · 레이아웃(무엇을 어디에 왜). 그 설계가 "누가 만들어도 나올 평균값"이면 고른 컨셉 쪽으로 다시 고친다.`,
-    `3. ${finalHtml} 하나로 완성한다. 방향은 고른 컨셉 하나. 실제 내용(실제 곡 이름·실제 문구)으로 채우고, 서명 디테일 하나에 힘을 몰아 준다. 나머지는 조용하게.`,
+    skins.length ? `3. ${finalHtml} 하나로 완성한다. 화면 구조는 하나, 스킨 ${skins.length}벌은 위 규칙대로. 실제 내용(실제 곡 이름·실제 문구)으로 채우고, 스킨마다 서명 디테일 하나에 힘을 몰아 준다.` : `3. ${finalHtml} 하나로 완성한다. 방향은 고른 컨셉 하나. 실제 내용(실제 곡 이름·실제 문구)으로 채우고, 서명 디테일 하나에 힘을 몰아 준다. 나머지는 조용하게.`,
     isUI ? '   제품 UI: 핵심 화면 2~3개(메인 + 상세/설정 + 빈 상태 등). 모바일 390px에서 넘치지 않게, 누르는 곳 44px 이상.' : '   웹이면 첫 화면 + 핵심 섹션, PPT·카드뉴스면 전 장면.',
     '   그림·사진·아이콘이 필요하면 재료함의 재료(Canva 이미지 생성·사진 도구·아이콘 세트)를 실제로 쓴다. 이모지를 아이콘 대신 쓰지 않는다.',
-    '4. 캡처는 하지 않는다 — 저장하면 서버가 PC·모바일로 찍고 대비·넘침·잘린 글자를 재서 돌려준다. 그걸 보고 고친다.',
+    `4. 만든 시안은 캡처하지 않는다 — 저장하면 서버가 PC·모바일로${skins.length ? ' 스킨마다' : ''} 찍고 대비·넘침·잘린 글자를 재서 돌려준다. 직접 캡처는 기존 화면을 볼 때만 ${STUDIO.shotLimit}번까지(그 이상은 막힌다). 원본 큰 파일은 통째로 읽지 않고 Grep으로 필요한 곳만.`,
     '5. 답변 6줄 이내: 방향 이름, 핵심 의도, 브리프의 성공 기준을 어떻게 채웠는지, 스스로 아쉬운 점 1개.',
   ].filter((x) => x !== '').join('\n');
-  const made = await runTask(roomId, maker.id, makeText, { ...common, phase: 'jam', jam: 'make', model: MAKER_MODEL, effort: 'high', maxTurns: 40, expectFiles: [finalHtml], guaranteePp: buildPp, minPp: buildPp, fixPp: STUDIO.fixPp, visualRounds: STUDIO.fixRounds });
+  // v1.5.1 구간 나누기(체크포인트) 끔: 시안 파일이 기준(5만 토큰)보다 커서 새 대화마다 파일을 다시 읽고 곧바로 또 끊겼다 (12/10: 2·3구간 8.1%p)
+  const made = await runTask(roomId, maker.id, makeText, { ...common, phase: 'jam', jam: 'make', model: MAKER_MODEL, effort: 'high', maxTurns: 40, expectFiles: [finalHtml], guaranteePp: buildPp, minPp: buildPp, fixPp: STUDIO.fixPp, visualRounds: STUDIO.fixRounds, noCheckpoint: true, shotLimit: STUDIO.shotLimit });
   if (chain.stopped) return { ok: false, text: '', files: [] };
   if (!exists(finalHtml)) {
     const why = `${callName(maker)}이(가) 디자인 파일(${finalHtml})을 만들지 못했습니다.${made.text ? ` 답: ${String(made.text).slice(0, 300)}` : ''}`;
     if (!finalInternal) postSystem(roomId, `⚠ ${why}`, { error: true });
     return { ok: false, text: why, files: [], failed: true };
   }
-  const shots = made.visual?.shots || [];
-  const issues = made.visual?.issues || [];
+  let shots = made.visual?.shots || [];
+  let issues = made.visual?.issues || [];
+  // v1.5.1 스킨마다 서버가 찍고(?skin=…) 색을 잰다 — AI 0
+  const lookSkins = async (tag) => {
+    const out = [];
+    for (const k of skins) {
+      const res = await inspectHtml(base, finalHtml, { tag: `${tag}_${k.id}`, query: `skin=${k.id}` }).catch(() => null);
+      out.push({ ...k, res, got: paletteOf(res) });
+    }
+    const lines = [], probs = [];
+    out.forEach((k, i) => {
+      if (!k.got) { lines.push(`- ${k.name}(${k.id}): 캡처·측정 실패`); return; }
+      const applied = k.got.theme === k.id;
+      const near = nearest(k.got, [...nowPals, ...out.slice(0, i).filter((x) => x.got).map((x) => ({ ...x.got, name: x.name }))]);
+      lines.push(`- ${k.name}(${k.id}): 바탕 ${k.got.bg} · 포인트 ${k.got.accent || '?'}${k.pal ? ` (카드: ${k.pal.bg} · ${k.pal.accent || '?'})` : ''}${near ? ` · 가장 가까운 ${near.o.name}와 색 차이 ${near.d.max}` : ''}${applied ? '' : ' · ⚠ 스킨이 적용되지 않음'}`);
+      if (!applied) probs.push(`${k.name}: ?skin=${k.id} 로 열어도 data-theme가 "${k.got.theme || '없음'}"이다 — <head> 맨 앞 스크립트와 html[data-theme="${k.id}"] 블록을 확인`);
+      else if (near && near.d.max < SKIN_MIN_DIFF) probs.push(`${k.name}: ${near.o.name}와 색 차이 ${near.d.max} (기준 ${SKIN_MIN_DIFF} 이상) — 카드의 팔레트대로 바탕·포인트를 바꾼다`);
+      for (const x of visualIssues(k.res).slice(0, 3)) probs.push(`${k.name} ${x}`);
+    });
+    return { out, lines, probs };
+  };
+  let skinLook = null;
+  if (skins.length && getPrefs().visualCheck !== false && !chain.stopped) {
+    skinLook = await lookSkins('스킨');
+    jamThreadNote(roomId, chain.threadId, `스킨 ${skins.length}벌을 서버가 찍어 쟀습니다:\n${skinLook.lines.join('\n')}`);
+    shots = [...shots.filter((r2) => !/_2\.png$|_3\.png$/.test(r2)), ...skinLook.out.flatMap((k) => (k.res?.shots || []).filter((x) => x.key === 'PC').map((x) => x.rel))];
+    issues = [...issues, ...skinLook.probs];
+  }
 
   // ⑤ 점검 1명 (싸게) — 남은 예산이 마지막 다듬기 몫보다 적으면 건너뛴다
   const critic = [...others, ...cardMakers].find((m) => m.id !== maker.id && isDesigner(m)) || others[0];
@@ -2453,6 +2583,7 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
       '[디자인 점검 — 만든 사람이 아니라 보는 사람으로, 짧게]',
       '브리프:', cardBrief(brief), '',
       chosen ? `고른 컨셉(이대로 만들었는지 본다):\n${capText(chosen.text, 1200)}` : '',
+      skins.length ? `스킨 ${skins.length}벌(${skins.map((k) => `${k.id} ${k.name}`).join(', ')}) — 스킨끼리 충분히 다른가, 색만 바뀐 건 아닌가도 본다.` : '',
       `${callName(maker)}이(가) 만든 시안의 서버 캡처를 Read로 직접 연다:`,
       ...(shots.length ? shots.map((r2) => `- ${r2}`) : [`- ${finalHtml} (캡처 없음 — HTML을 읽는다)`]),
       issues.length ? `서버가 잰 남은 문제: ${issues.slice(0, 6).join(' / ')}` : '서버가 잰 수치에는 남은 문제가 없다.',
@@ -2475,9 +2606,12 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     critiques.length ? '점검 의견:' : '(점검 의견 없음 — 캡처를 보고 스스로 가장 어색한 곳 1~2개를 고친다)',
     ...critiques.map((c) => `--- ${c.name}\n${c.text.slice(0, 1200)}`),
     '',
-    '[할 일] "꼭 고칠 것" 중 맞는 지적과 서버가 잰 남은 문제만 Edit로 고친다. 방향을 바꾸거나 새로 만들지 않는다. 동의하지 않는 지적은 이유를 한 줄로 적는다.',
-    '답변 8줄 이내: 이 디자인의 방향과 의도, 반영한 지적, 반영하지 않은 지적과 이유, 파일 이름.',
+    ...(skinLook ? ['스킨 점검(서버):', ...skinLook.lines] : []),
+    '[할 일] "꼭 고칠 것" 중 맞는 지적과 서버가 잰 남은 문제만 Edit로 고친다. 방향을 바꾸거나 새로 만들지 않는다. 동의하지 않는 지적은 이유를 한 줄로 적는다. 파일 전체를 읽지 않고 고칠 곳만 Grep으로 찾는다.',
+    skins.length ? `답변 10줄 이내: 스킨 ${skins.length}벌 각각 한 줄(이름·컨셉·누구에게 맞나), 반영한 지적, 반영하지 않은 지적과 이유, 파일 이름. 고르는 건 대표님이 한다 — 추천은 한 줄로만.` : '답변 8줄 이내: 이 디자인의 방향과 의도, 반영한 지적, 반영하지 않은 지적과 이유, 파일 이름.',
   ].join('\n');
+  let releaseReport = () => {};
+  if (skins.length) chain.reportWait = new Promise((r) => { releaseReport = r; });
   const fin = await runTask(roomId, maker.id, finalText, {
     ...common,
     internal: finalInternal,
@@ -2488,10 +2622,22 @@ export async function runDesignMaker(roomId, { designers, brief, chain, finalInt
     maxTurns: 14,
     expectFiles: [finalHtml],
     noVisualFix: true,
+    noCheckpoint: true, // v1.5.1 CSS 몇 줄 고치는 데 3구간으로 쪼개져 매번 다시 읽던 문제 (11.1%p)
+    shotLimit: 0,
     guaranteePp: FINAL_GUARANTEE_PP,
     minPp: FINAL_GUARANTEE_PP,
   });
   const files = [fileInfo(base, finalHtml)].filter(Boolean);
+  if (skins.length && getPrefs().visualCheck !== false && !chain.stopped && exists(finalHtml)) {
+    const last = await lookSkins('최종').catch(() => null);
+    if (last) {
+      const pcs = last.out.flatMap((k) => (k.res?.shots || []).filter((x) => x.key === 'PC' || x.key === '모바일').map((x) => fileInfo(base, x.rel))).filter(Boolean);
+      const msg = db.addMessage({ roomId, authorKind: 'system', text: `스킨 시안 ${skins.length}벌 — 서버가 스킨마다 PC·모바일로 찍었습니다. 파일 하나(${finalHtml})에서 스킨 단추로 바꿔 볼 수 있습니다. 마음에 드는 스킨을 말씀해 주세요.\n${last.lines.join('\n')}\n(색 차이: OKLab×100, ${SKIN_MIN_DIFF} 이상이면 분명히 다른 색)`, files: pcs, meta: { skins: true } });
+      broadcast('message', msg);
+      files.push(...pcs);
+    }
+  }
+  releaseReport();
   return {
     ok: fin.ok,
     text: fin.text,

@@ -42,14 +42,16 @@
   - MarkItDown: 품질 같고 토큰 −10%, 시간 −15% / 코드 지도: 오차 범위(판정 보류)
   - 2026-12-09 저녁 디자인 프로젝트(다른 PC): 18:40~19:30 Max 5x 12%(=60%p) — v1.1 이전 기준선
 
-## 6. 현재 상태 (2026-12-10, v1.5.0)
+## 6. 현재 상태 (2026-12-10, v1.5.1)
 - v1.1: 서버 화면 점검 + 디자이너 고치기 1회, 디자인 "만드는 1명(Opus) + 점검(Haiku)", 팀장 편집장화(요청에 맞는 사람만·실패 첫 줄·예상 사용량 숫자·읽기 한도), GitHub 공개 저장소 원본 작업, Max 플랜 예산 2배.
 - v1.2: 디자인 재료함(사진 Openverse·DiceBear CC0·rough.js·GSAP·three.js·한글 글꼴), Canva를 "만드는 단계"에서 사용.
 - v1.3: 팀장은 Claude Code 기본 지침 + 인격(`preset`, 설정 leaderPreset), 방 기억 📌(`server/roomMemory.mjs` → 방의 `work/방_기억.md`, 모든 팀원이 매번 읽음), 대화 기록 중요도 3단계(`fitTranscript`), 팀장이 결과 파일·캡처를 직접 열어 확인.
 - v1.4: 디자인 '개선' 요청 + zip → 검토 전 서버가 지금 화면 캡처(`findPages`+`inspectHtml`) → 검토 → 디자이너 1명이 시안까지(`wantsMakeAfterReview` → `runDesignMaker`). 설정 reviewThenMake. 12/10 아침 실사용: v1.3 검토만 15~20%p(Pro), 시안 없음 → 이 문제로 v1.4.
 - v1.5: 디자인 스튜디오(컨셉 카드 3장·시드 → 팀장 선택 → Opus 제작 → 보고 고치기 2회 → 점검 → 다듬기, `runDesignMaker`/`STUDIO`), 제품 UI 시드(`conceptSeedNote`), 재료 주입(`designMaterials` + `library/design/frontend-design/` Apache-2.0), Penpot MCP(`penpotMcp`, keys.json `penpot`, 18_Penpot_연결.bat), claude.ai Canva 허용, 혼자 모드 `/혼자`(persona solo, kind `solo`).
 - 12/10 진단(학교 PC usage.jsonl): '검토→시안' 53%p = 검토 30.5(57%) · 제작 16.4 · 고치기 0.7 · 점검 3.2 · 다듬기 0.5 · 팀장 1.9. 1:1 추정 약 30%p(15~50). 학교 PC의 Team AG용 canva·figma = needs-auth, claude.ai Canva = connected.
-- **아직 실사용으로 확인하지 않음**: v1.1~v1.5는 가짜 AI로 흐름만 시험했다. 운영자가 "스킨 컨셉" 요청을 다시 돌려 12%와 비교할 예정.
+- v1.5.1: 고치기 = 새 짧은 대화(`seeAndFix` fresh), 이어 가는 대화는 도구 목록 유지(캐시 보존, 막을 도구는 canUseTool에서 거절), 만들기·다듬기 체크포인트 끔, 직접 캡처 `shotLimit`(만들기 2·다듬기 0), 스킨 시안 방식(`wantsSkins` → 카드 3장 = 스킨 3벌, `?skin=skinN`, 서버 색 차이 `paletteDiff` 기준 `SKIN_MIN_DIFF` 12, 설정 skinStudio), 사용량 기록에 `tag`·`toolUse`·`toolFail`·`imgReads`·`shotCmds`, 단계별 표 `19_요청_사용량_보기.bat`.
+- 12/10 11:18 v1.5.0 첫 실사용(학교 PC): 77.5%p(실측 Max 5x 30→45%) = 검토 6.5(캡처 열기 성공) · 카드 2.1 · 만들기 13.7+8.1(재읽기)+15.9(자가 캡처·확인) · 고치기 2회 18.4(캐시 깨짐) · 점검 1.7 · 다듬기 11.1. 결과물 UI는 괜찮았으나 미드나잇에서 못 벗어남·스킨 시안 1개 → v1.5.1. v1.5.1 예상 35~45%p(확인 필요).
+- **아직 실사용으로 확인하지 않음**: v1.5.1(사용량 줄이기·스킨 시안)은 가짜 AI로 흐름만 시험했다. 운영자가 같은 "스킨화" 요청 + 같은 zip을 다시 돌리고, `/혼자`로도 돌려 비교할 예정(19_요청_사용량_보기.bat로 단계별 확인).
 - 알려진 문제: Canva 로그인은 PC마다 따로(`9_Canva_연결.bat`) · 큰 GitHub 저장소를 받는 동안 서버가 잠깐 멈춤 · 비공개 저장소 미지원.
 
 ## 7. 12월 로드맵 (운영자 2026-12-09 결정)

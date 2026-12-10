@@ -89,7 +89,16 @@ const MEASURE = (devW) => `(() => {
   const smallTap = [];
   if (mobile) for (const el of document.querySelectorAll('a,button,input,select,textarea,[role=button],[onclick]')) { if (!visible(el)) continue; const r = el.getBoundingClientRect(); if ((r.height < 40 || r.width < 40) && !(el.tagName === 'A' && el.closest('p,li'))) smallTap.push({ where: label(el), w: Math.round(r.width), h: Math.round(r.height), text: (el.textContent || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 16) }); }
   const broken = [...document.images].filter((i) => i.complete && i.naturalWidth === 0 && visible(i)).map((i) => (i.getAttribute('src') || '').slice(0, 60));
-  return { width: W, height: doc.scrollHeight, checked, low: low.slice(0, 12), lowCount: low.length, unknownBg: unknown.length, hscroll, scrollWidth: doc.scrollWidth, outside, cut, smallTap: smallTap.slice(0, 10), smallTapCount: smallTap.length, broken, tiny: tiny.length, fonts: [...fonts.entries()].sort((a, b) => b[1] - a[1]).map((f) => f[0]) };
+  // v1.5.1 화면의 색 구성: 바탕색을 면적으로 센다 (스킨끼리·지금 화면과 얼마나 다른지 서버가 잰다)
+  const area = new Map(), VH = Math.max(innerHeight, 1);
+  const addC = (c, a) => { if (!c || c.a < 0.9 || a <= 0) return; const k = hex(c); area.set(k, (area.get(k) || 0) + a); };
+  addC(parse(getComputedStyle(doc).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 }, W * VH * 0.5);
+  if (document.body) addC(parse(getComputedStyle(document.body).backgroundColor), W * VH * 0.5);
+  let nEl = 0;
+  for (const el of document.querySelectorAll('body *')) { if (++nEl > 1500) break; const r = el.getBoundingClientRect(); if (r.width < 4 || r.height < 4 || r.top > VH * 2) continue; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') continue; const w = Math.min(r.width, W), h = Math.min(r.height, VH); addC(parse(cs.backgroundColor), w * h); if (/^(BUTTON|A)$/.test(el.tagName) || el.getAttribute('role') === 'button') addC(parse(cs.backgroundColor), w * h * 3); }
+  const totalA = [...area.values()].reduce((x, y) => x + y, 0) || 1;
+  const colors = [...area.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([h, a]) => ({ hex: h, share: Math.round((a / totalA) * 1000) / 10 }));
+  return { width: W, theme: doc.getAttribute('data-theme') || '', colors, height: doc.scrollHeight, checked, low: low.slice(0, 12), lowCount: low.length, unknownBg: unknown.length, hscroll, scrollWidth: doc.scrollWidth, outside, cut, smallTap: smallTap.slice(0, 10), smallTapCount: smallTap.length, broken, tiny: tiny.length, fonts: [...fonts.entries()].sort((a, b) => b[1] - a[1]).map((f) => f[0]) };
 })()`;
 
 // 아주 작은 CDP 클라이언트 (Node 22+ 의 WebSocket)
@@ -162,19 +171,20 @@ async function shootOne(port, url, vp, outPng) {
 
 // HTML 파일(방 폴더 기준 경로) 하나를 PC·모바일로 찍고 잰다.
 // 돌려주는 값: { ok, shots: [{key, rel, metrics}], error }
-export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '' } = {}) {
+export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '', query = '', mobile = true } = {}) {
   const file = path.join(base, rel);
   if (!fs.existsSync(file)) return { ok: false, shots: [], error: '파일이 없습니다' };
   const browser = findBrowser();
   if (!browser) return { ok: false, shots: [], error: 'Edge·Chrome을 찾지 못했습니다 (TEAMAG_BROWSER로 지정 가능)' };
   const stem = `${path.basename(rel).replace(/\.html?$/i, '')}${tag ? `_${tag}` : ''}`;
-  const url = pathToFileURL(file).href;
+  const url = pathToFileURL(file).href + (query ? (query.startsWith('?') ? query : `?${query}`) : ''); // v1.5.1 ?skin=… 으로 스킨마다 찍는다
+  const views = VIEWPORTS.filter((vp) => mobile || !vp.mobile);
   const shots = [];
   if (typeof WebSocket === 'function') {
     let b;
     try {
       b = await launch(browser);
-      for (const vp of VIEWPORTS) {
+      for (const vp of views) {
         const out = `${outDir}/${stem}_${vp.key}.png`;
         const r = await shootOne(b.port, url, vp, path.join(base, out));
         shots.push({ key: vp.key, width: vp.width, rel: out, metrics: r.metrics, slices: r.slices.map((f) => path.relative(base, f).split(path.sep).join('/')), cut: r.cut });
@@ -188,7 +198,7 @@ export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '' }
   }
   // 예비: 예전 캡처 스크립트(수치 없음)
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'screenshot.mjs');
-  for (const vp of VIEWPORTS) {
+  for (const vp of views) {
     const out = `${outDir}/${stem}_${vp.key}.png`;
     const r = spawnSync(process.execPath, [script, file, path.join(base, out), String(vp.width), String(vp.mobile ? 2400 : 2400)], { timeout: 90000, encoding: 'utf8' });
     if (fs.existsSync(path.join(base, out))) shots.push({ key: vp.key, width: vp.width, rel: out, metrics: null });
@@ -196,6 +206,41 @@ export async function inspectHtml(base, rel, { outDir = 'work/shots', tag = '' }
   }
   return { ok: shots.length > 0, shots, error: shots.length ? '' : '캡처 실패' };
 }
+
+// ── v1.5.1 색 차이 (OKLab 거리 ×100 — 대략 2 이하는 거의 같아 보이고, 15 이상이면 분명히 다른 색) ──
+const toLin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+export function oklab(hexStr) {
+  const m = String(hexStr || '').trim().match(/^#?([0-9a-f]{6}|[0-9a-f]{3})$/i);
+  if (!m) return null;
+  const h = m[1].length === 3 ? m[1].split('').map((c) => c + c).join('') : m[1];
+  const [r, g, b] = [0, 2, 4].map((i) => toLin(parseInt(h.slice(i, i + 2), 16)));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const mm = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return { L: 0.2104542553 * l + 0.793617785 * mm - 0.0040720468 * s, a: 1.9779984951 * l - 2.428592205 * mm + 0.4505937099 * s, b: 0.0259040371 * l + 0.7827717662 * mm - 0.808675766 * s };
+}
+export function colorDist(x, y) {
+  const p = oklab(x), q = oklab(y);
+  if (!p || !q) return null;
+  return Math.round(Math.hypot(p.L - q.L, p.a - q.a, p.b - q.b) * 1000) / 10;
+}
+// 캡처 결과(PC)에서 바탕색(면적 1등)과 포인트색(면적 1% 이상 중 가장 채도 높은 색)을 뽑는다
+export function paletteOf(res) {
+  const m = (res?.shots || []).find((s) => s.metrics?.colors?.length)?.metrics;
+  if (!m) return null;
+  const cs = m.colors;
+  const chroma = (h) => { const o = oklab(h); return o ? Math.hypot(o.a, o.b) : 0; };
+  const accent = cs.filter((c) => c.share >= 1 && c.hex !== cs[0].hex).sort((a, b) => chroma(b.hex) - chroma(a.hex))[0];
+  return { bg: cs[0].hex, accent: accent?.hex || null, theme: m.theme || '', colors: cs };
+}
+// 두 팔레트가 얼마나 다른가: 바탕·포인트 거리 중 큰 쪽 (둘 중 하나라도 분명히 다르면 다른 스킨으로 본다)
+export function paletteDiff(p, q) {
+  if (!p || !q) return null;
+  const bg = colorDist(p.bg, q.bg) ?? 0;
+  const ac = p.accent && q.accent ? colorDist(p.accent, q.accent) ?? 0 : 0;
+  return { bg, accent: ac, max: Math.max(bg, ac) };
+}
+export const SKIN_MIN_DIFF = 12; // 이보다 가까우면 '거의 같은 스킨'
 
 // 수치 → 고칠 목록 (사람이 읽는 한국어 줄)
 export function visualIssues(res) {
