@@ -52,8 +52,10 @@ export async function penpotStatus({ force = false } = {}) {
       if (/several sessions|multiple sessions|sessionId/i.test(txt) && /fail|error/i.test(txt)) return { key: true, connected: true, multi: true, reason: '탭이 여러 개 연결됨 — 하나만 남겨 주세요', raw: txt.slice(0, 300) };
       if (ex.msg?.result?.isError || /Tool execution failed/i.test(txt)) return { key: true, connected: false, reason: `확인 실패: ${txt.slice(0, 160)}` };
       let info = {};
-      try { info = JSON.parse(txt.match(/\{[\s\S]*\}/)?.[0] || '{}'); } catch { /* 이름 없이 */ }
-      return { key: true, connected: true, file: info.file || null, page: info.page || null };
+      try { const j = JSON.parse(txt.match(/\{[\s\S]*\}/)?.[0] || '{}'); info = j.result && typeof j.result === 'object' ? j.result : j; } catch { /* 이름 없이 */ }
+      // 대시보드(파일 목록)에서 Connect하면 연결은 되지만 열린 파일이 없어 그릴 곳이 없다 (12/10 실측: file null)
+      if (!info.file) return { key: true, connected: false, tab: true, reason: '탭은 연결됐지만 열린 파일이 없음 — 파일을 열고 그 안에서 MCP → Connect' };
+      return { key: true, connected: true, file: info.file, page: info.page || null };
     } catch (err) {
       return { key: true, connected: false, reason: `연결 확인 실패: ${String(err.message || err).slice(0, 120)}` };
     }
