@@ -141,7 +141,7 @@ a { color: var(--accent); }
 .room-item .preview { flex: 1; font-size: var(--f13); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-s); background: var(--danger); color: #fff; font-size: var(--f12); font-weight: 800; display: inline-grid; place-items: center; }
 .working-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); animation: pulse 1.1s infinite ease-in-out; flex: none; }
-.side-foot { border-top: 1px solid var(--line); padding: 10px 14px; font-size: var(--f13); color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.side-foot { border-top: 1px solid var(--line); padding: 10px 14px; font-size: var(--f13); color: var(--muted); display: flex; flex-direction: column; gap: 4px; max-height: 62vh; overflow-y: auto; overscroll-behavior: contain; flex-shrink: 0; } /* v1.6.5 설정이 길어도 아래로 내려 볼 수 있게 */
 .side-foot b { color: var(--text); }
 .side-foot .warn { color: var(--warn-text); }
 .meter { height: 5px; border-radius: var(--r-p); background: #ECE6DC; overflow: hidden; }
@@ -671,9 +671,13 @@ details.process { margin: 4px 0 18px; }
 .jr-fix { margin: 6px 0 0; padding-left: 18px; font-size: var(--f13); color: var(--muted); }
 .jr-fix li { margin: 2px 0; word-break: keep-all; }
 
-/* 팀 운영 설정 접기 */
-.pref-group { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 6px; }
-.pref-group > summary { cursor: pointer; font-size: var(--f13); font-weight: 600; color: var(--text); list-style: none; display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+/* 팀 운영 설정 접기 — v1.6.5 눈에 띄는 단추 모양 */
+.pref-group { margin-top: 8px; }
+.pref-group > summary { cursor: pointer; font-size: var(--f13); font-weight: 600; color: var(--text); list-style: none; display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-s); background: var(--bg, #F7F4EE); }
+.pref-group > summary:hover { border-color: var(--accent); }
+.pref-group[open] > summary { border-color: var(--accent); margin-bottom: 4px; }
+.pref-group > summary .pref-open { margin-left: auto; font-weight: 400; color: var(--accent); flex-shrink: 0; }
+.pref .pref-sum { white-space: normal; overflow: visible; } /* 설정 줄의 상태 글(연결됨 등)은 잘리지 않게 줄바꿈 */
 .pref-group > summary::-webkit-details-marker { display: none; }
 .pref-group > summary::before { content: '▸'; color: var(--faint); font-size: var(--f13); transition: transform .15s; }
 .pref-group[open] > summary::before { transform: rotate(90deg); }

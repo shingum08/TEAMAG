@@ -550,7 +550,7 @@
       ${sub.weekly !== null ? `<div>이번 주 <b class="${sub.weekly >= top ? 'warn' : ''}">${sub.weekly}%</b></div>${bar(sub.weekly, top)}` : ''}
       `}
       <div>동시 작업 <b>${s.concurrency.running}/${s.concurrency.limit}</b>${s.concurrency.waiting ? ` · 대기 ${s.concurrency.waiting}` : ''} · 오늘 ${s.usage.today.calls}회</div>
-      <details class="pref-group" ${state.prefsOpen ? 'open' : ''}><summary>팀 운영 설정 <span class="pref-sum">팀장 ${esc((s.prefs?.leaderModel || 'opus').replace(/^./, (c) => c.toUpperCase()))}·${{ high: '높음', medium: '보통', low: '낮음' }[s.prefs?.leaderEffort || 'high'] || ''}${s.prefs?.topicShare !== false ? ' · 토픽 공유' : ''}</span></summary>
+      <details class="pref-group" ${state.prefsOpen ? 'open' : ''}><summary>⚙ 팀 운영 설정 <span class="pref-sum">팀장 ${esc((s.prefs?.leaderModel || 'opus').replace(/^./, (c) => c.toUpperCase()))}·${{ high: '높음', medium: '보통', low: '낮음' }[s.prefs?.leaderEffort || 'high'] || ''}${s.prefs?.topicShare !== false ? ' · 토픽 공유' : ''}</span><span class="pref-open">${state.prefsOpen ? '접기' : '열기'}</span></summary>
       <label class="pref"><input type="checkbox" data-pref="autoApprove" ${s.prefs?.autoApprove ? 'checked' : ''}> 명령 실행 자동 승인</label>
       <label class="pref">5시간 사용량
         <select data-pref="pauseAtFiveHour">${[0, 70, 80, 85, 90, 95].map((v) => `<option value="${v}" ${Number(s.prefs?.pauseAtFiveHour) === v ? 'selected' : ''}>${v ? `${v}% 넘으면 멈춤` : '멈추지 않음'}</option>`).join('')}</select></label>
@@ -600,7 +600,11 @@
         ${s.autostart?.supported ? `<label class="pref" title="PC가 켜질 때 Team AG를 창 없이 켜 둡니다. 앱 아이콘을 누르면 바로 열립니다."><input type="checkbox" data-autostart ${s.autostart.on ? 'checked' : ''}> PC 켜면 자동 시작</label>` : ''}
         <a class="pref-link" href="/download" target="_blank" rel="noopener">설치·내려받기 안내${s.version ? ` · v${esc(s.version)}` : ''}</a>
       </div>`;
-    $('usage').querySelector('.pref-group')?.addEventListener('toggle', (e) => { state.prefsOpen = e.target.open; });
+    $('usage').querySelector('.pref-group')?.addEventListener('toggle', (e) => {
+      state.prefsOpen = e.target.open;
+      const lab = e.target.querySelector('.pref-open'); if (lab) lab.textContent = e.target.open ? '접기' : '열기';
+      if (e.target.open) e.target.scrollIntoView({ block: 'start', behavior: 'smooth' }); // 연 설정이 바로 보이게
+    });
     checkUsageAlerts(sub, s.alerts || {});
   }
 
